@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noUncheckedIndexedAccess": true,
+    "noErrorTruncation": true,
+
+    // Node runs the TypeScript files as they are, by stripping their types: https://nodejs.org/api/typescript.html
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+
+    // https://github.com/microsoft/TypeScript/wiki/Node-Target-Mapping
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "module": "NodeNext",
+    "target": "ES2024",
+
+    "isolatedModules": true,
+    "skipLibCheck": true
+  }
+}

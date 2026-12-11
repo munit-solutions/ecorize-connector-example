@@ -1,0 +1,32 @@
+{
+  "name": "ecorize-connector-example",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": "github:munit-solutions/ecorize-connector-example",
+  "description": "An example connector for ecorize: reads a simulated meter database and sends its values with the connector protocol.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.11"
+  },
+  "scripts": {
+    "simulate": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/simulator/simulate.ts",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
+    "check-inventory": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/check-inventory.ts",
+    "typecheck": "tsc",
+    "test": "vitest",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format:check": "oxfmt --check",
+    "format": "oxfmt"
+  },
+  "devDependencies": {
+    "@types/node": "^24.12.2",
+    "oxfmt": "0.78.0",
+    "oxlint": "1.97.0",
+    "tsrs": "7.1.0-rc.1",
+    "typescript": "7.1.0-beta",
+    "vitest": "^4.1.10"
+  },
+  "packageManager": "pnpm@11.1.1"
+}
