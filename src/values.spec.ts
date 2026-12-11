@@ -208,6 +208,26 @@ describe("sending the values of a mapping", () => {
     ]);
   });
 
+  it("sends every interval while catching up, also one that reaches past the end of a window", async () => {
+    const requests = fakeEcorize();
+
+    // Midnight in Germany in winter. In summer, a window ends at 23:00 UTC, an hour into a day of the gas meter.
+    await sync({
+      ...firstSync,
+      deviceId: meterIds.gas,
+      channelId: "WAERMEMENGE",
+      temporalType: "interval",
+      requestedFrom: "2025-01-31T23:00:00.000Z",
+    });
+
+    const days = bodies(requests).flatMap(({ values }) => values);
+    expect(days.length).toBeGreaterThan(90);
+    days.slice(1).forEach((day, index) => {
+      expect(day.startTime).toBe(days[index]?.endTime);
+    });
+    expect(bodies(requests)[2]?.window.from).toBe("2025-04-03T22:00:00.000Z");
+  });
+
   it("sends a window without values where the history has none", async () => {
     const requests = fakeEcorize();
 

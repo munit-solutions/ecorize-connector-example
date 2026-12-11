@@ -440,7 +440,7 @@ Start the first window of a cycle at:
 from = max(requestedFrom, newestValueAt, checkedUntil − readingInterval − lookback)
 ```
 
-Omit `newestValueAt` and `checkedUntil` while `null`, and omit `readingInterval` if the source has no fixed interval (it ensures an interval ending just before `checkedUntil` is still read whole). End the window at `to = min(from + windowLength, now)`. If `from` is in the future (a future `requestedFrom`), skip the mapping until `from <= now`. If `to < now`, send `status: "catching_up"` and advance the next window's `from` to `to`.
+Omit `newestValueAt` and `checkedUntil` while `null`, and omit `readingInterval` if the source has no fixed interval (it ensures an interval ending just before `checkedUntil` is still read whole). End the window at `to = min(from + windowLength, now)`. If `from` is in the future (a future `requestedFrom`), skip the mapping until `from <= now`. If `to < now`, send `status: "catching_up"` and start the next window at `to`, or at the start of an interval that starts after `from` and reaches past `to`, so it is sent whole.
 
 | Case                                         | Starting `from`                                                         |
 | -------------------------------------------- | ----------------------------------------------------------------------- |

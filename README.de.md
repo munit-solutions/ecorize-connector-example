@@ -440,7 +440,7 @@ Starten Sie das erste Zeitfenster eines Durchlaufs bei:
 from = max(requestedFrom, newestValueAt, checkedUntil − Ableseintervall − Rückblick)
 ```
 
-Lassen Sie `newestValueAt` und `checkedUntil` weg, solange sie `null` sind, sowie `Ableseintervall`, wenn die Quelle kein festes Intervall hat (es stellt sicher, dass ein kurz vor `checkedUntil` endendes Intervall vollständig gelesen wird). Das Fenster endet bei `to = min(from + Fensterlänge, jetzt)`. Liegt `from` in der Zukunft (zukünftiges `requestedFrom`), überspringen Sie die Zuordnung, bis `from <= jetzt`. Ist `to < jetzt`, senden Sie `status: "catching_up"` und starten das nächste Fenster bei `to`.
+Lassen Sie `newestValueAt` und `checkedUntil` weg, solange sie `null` sind, sowie `Ableseintervall`, wenn die Quelle kein festes Intervall hat (es stellt sicher, dass ein kurz vor `checkedUntil` endendes Intervall vollständig gelesen wird). Das Fenster endet bei `to = min(from + Fensterlänge, jetzt)`. Liegt `from` in der Zukunft (zukünftiges `requestedFrom`), überspringen Sie die Zuordnung, bis `from <= jetzt`. Ist `to < jetzt`, senden Sie `status: "catching_up"` und starten das nächste Fenster bei `to` oder am Beginn eines Intervalls, das nach `from` beginnt und über `to` hinausreicht, damit es vollständig gesendet wird.
 
 | Fall                                             | Startpunkt `from`                                                          |
 | ------------------------------------------------ | -------------------------------------------------------------------------- |

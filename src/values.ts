@@ -173,8 +173,10 @@ export async function syncMapping(
   ) {
     const window = nextWindow(from, Date.now());
     let values: PointValue[] | IntervalValue[];
+    let next: number;
     try {
       values = readValues(database, mapping, channel.kind, window);
+      next = nextWindowStart(database, mapping, channel.kind, window);
     } catch (error) {
       await reportReadError(ecorize, mapping, error, log);
       return;
@@ -228,8 +230,38 @@ export async function syncMapping(
     });
     if (window.reachesNow) return;
     // Catching up: the next window right away.
-    from = window.to;
+    from = next;
   }
+}
+
+/**
+ * Where the next window starts while catching up: where the last one ended, or at the start of an interval that reaches
+ * past its end. Neither window would hold that interval whole, so it would never be sent. Like a day of the gas meter's
+ * energy, which starts at midnight in Germany, while a window that started at midnight in winter ends at 23:00 UTC in
+ * summer, an hour into the day.
+ */
+function nextWindowStart(
+  database: DatabaseSync,
+  mapping: Mapping,
+  kind: Channel["kind"],
+  window: Window,
+) {
+  if (kind === "cumulative" || mapping.temporalType !== "interval") {
+    return window.to;
+  }
+  const [reachingPast] = queryRows<{ start_time: number | null }>(
+    database,
+    `SELECT MIN(start_time) AS start_time FROM intervals
+     WHERE meter_id = ? AND register_id = ? AND start_time < ? AND end_time > ?`,
+    mapping.deviceId,
+    mapping.channelId,
+    window.to / 1000,
+    window.to / 1000,
+  );
+  const start =
+    reachingPast?.start_time == null ? null : reachingPast.start_time * 1000;
+  // An interval longer than a window can't fit in one, so the next window doesn't go back for it.
+  return start !== null && start > window.from ? start : window.to;
 }
 
 /**
