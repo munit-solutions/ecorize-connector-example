@@ -1,188 +1,99 @@
-# ecorize-Beispiel-Connector
+# ecorize Connector-Protokoll
 
 [English version](README.md)
 
-Ein Connector liest ein System in Ihrem Netzwerk, etwa eine Zählerdatenbank, und sendet, was er liest, an ecorize. Dieser liest die Zählerdatenbank eines fiktiven metallverarbeitenden Werks, die ein Simulator anlegt und laufend füllt. Er ist ein vollständiger, lauffähiger Connector, geschrieben, um gelesen zu werden: Nutzen Sie ihn als Anleitung, um Ihren eigenen Connector auf dem Connector-Protokoll von ecorize zu bauen.
+Ein Connector liest Messdaten aus einem Quellsystem in Ihrem Netzwerk (Zählerdatenbank, Gebäudeleittechnik, SPS, API) und überträgt sie über ausgehendes HTTPS an ecorize. Eingehende Ports oder ein VPN sind nicht erforderlich.
 
-Er verwendet nichts als `fetch` und SQL. Jede Anfrage an ecorize ist offen sichtbar, sodass Sie dasselbe in jeder Programmiersprache tun können. Zur Laufzeit hat er keine Abhängigkeiten: Node führt seine TypeScript-Dateien so aus, wie sie sind.
+Das Protokoll besteht aus fünf HTTPS/JSON-Endpunkten und lässt sich in jeder Sprache oder Laufzeitumgebung umsetzen. Dieses Repository dokumentiert das Protokoll und enthält einen [Beispiel-Connector in TypeScript](#beispiel-connector) ohne Laufzeitabhängigkeiten.
+
+- **Basis-URL:** `https://api.ecorize.com/api/v1`
+- **API-Referenz:** [Swagger UI](https://api.ecorize.com/api/v1/docs) · [OpenAPI 3.1](https://api.ecorize.com/api/v1/openapi.json)
 
 ## Inhalt
 
-- [Was ein Connector ist](#was-ein-connector-ist)
-- [Das Protokoll im Überblick](#das-protokoll-im-überblick)
-- [In 5 Minuten mit ecorize verbinden](#in-5-minuten-mit-ecorize-verbinden)
-- [Den Code lesen](#den-code-lesen)
-- [Die Zählerdatenbank](#die-zählerdatenbank)
-- [Der Heartbeat](#der-heartbeat)
-- [Von der Datenbank zum Inventar](#von-der-datenbank-zum-inventar)
-- [IDs](#ids)
-- [Zeitliche Typen](#zeitliche-typen)
-- [Kadenz und Datenherkunft](#kadenz-und-datenherkunft)
-- [Zeitfenster und die Fensterregel](#zeitfenster-und-die-fensterregel)
-- [Verspätete Werte und Lücken](#verspätete-werte-und-lücken)
-- [Ein Zeitfenster ersetzen: clearWindow und onConflict](#ein-zeitfenster-ersetzen-clearwindow-und-onconflict)
-- [Revisionen und ignored](#revisionen-und-ignored)
-- [Status](#status)
-- [Fehler und Nachrichten](#fehler-und-nachrichten)
-- [Mit dem Probelauf prüfen](#mit-dem-probelauf-prüfen)
-- [API-Referenz](#api-referenz)
-- [Den eigenen Connector bauen: eine Checkliste](#den-eigenen-connector-bauen-eine-checkliste)
-- [Prüfungen](#prüfungen)
-- [Mitwirken](#mitwirken)
-- [Lizenz](#lizenz)
+- [Begriffe](#begriffe)
+- [Protokollübersicht](#protokollübersicht)
+- [Authentifizierung und Einrichtung](#authentifizierung-und-einrichtung)
+- [Heartbeat](#heartbeat)
+- [Inventar](#inventar)
+- [Werte senden](#werte-senden)
+- [Fehler und HTTP-Statuscodes](#fehler-und-http-statuscodes)
+- [Beispiel-Connector](#beispiel-connector)
+- [Mitwirken und Lizenz](#mitwirken-und-lizenz)
 
-## Was ein Connector ist
+## Begriffe
 
-Ein Connector ist ein kleines Programm, das in Ihrem Netzwerk läuft, neben dem System, das er liest: einer Zählerdatenbank, einer Gebäudeleittechnik, einem Datenlogger. Er sendet, was dieses System bietet, an ecorize, die Energiemanagement-Software.
+- **Inventar**: alles, was das Quellsystem bietet, als **Gruppen** (etwa Standorte und Gebäude), **Geräte** (etwa Zähler) und **Kanäle** (die Wertereihen, die ein Gerät bietet, etwa die Zählerstände seines Energieregisters). Der Connector überträgt es, und Benutzer wählen in ecorize Kanäle daraus.
+- **Datenquelle**: wo ecorize Werte speichert. Importiert ein Benutzer einen Kanal, legt ecorize eine Datenquelle mit einer **Connector-Zuordnung** an, die der Connector mit den Werten des Kanals füllt, ab dem Zeitpunkt, den der Benutzer gewählt hat („Neue Daten abrufen ab“).
+- **Heartbeat**: die Anfrage, die der Connector in regelmäßigen Abständen sendet. Sie zeigt ecorize, dass der Connector läuft und ob er sein Quellsystem erreicht, und ihre Antwort sagt dem Connector, was zu tun ist.
 
-- **Sie legen ihn zuerst in ecorize an.** Öffnen Sie in ecorize Einstellungen → Connectoren und erstellen Sie einen Connector. ecorize zeigt den API-Schlüssel des Connectors einmal an: Kopieren Sie ihn. Der Connector sendet ihn mit jeder Anfrage, und mehr braucht er nicht, um sich auszuweisen.
-- **Er läuft bei Ihnen und sendet nur.** Der Connector ruft ecorize über HTTPS auf, ecorize ruft den Connector nie auf. Er braucht keinen offenen Port, kein VPN und keine Firewall-Regel für eingehende Verbindungen, nur ausgehendes HTTPS zu ecorize.
-- **Er kennt nur seine Verbindungen.** Der Connector weiß, wo ecorize ist, kennt seinen API-Schlüssel und weiß, wie er sein System erreicht. Alles andere, etwa welche Kanäle ab wann importiert werden, wählen die Nutzer in ecorize. Der Connector erfährt es aus dem Heartbeat.
-
-Die Begriffe, die im Folgenden vorkommen:
-
-- **Inventar**: alles, was das System bietet, als **Gruppen** (etwa Standorte und Gebäude), **Geräte** (etwa Zähler) und **Kanäle** (die Wertereihen, die ein Gerät bietet, etwa die Zählerstände seines Energieregisters). Der Connector überträgt es, und Nutzer wählen in ecorize Kanäle daraus.
-- **Datenquelle**: wo ecorize Werte speichert. Importiert ein Nutzer einen Kanal, legt ecorize eine Datenquelle mit einer **Connector-Zuordnung** an, die der Connector mit den Werten des Kanals füllt, ab dem Zeitpunkt, den der Nutzer gewählt hat („Neue Daten abrufen ab“ in ecorize).
-- **Heartbeat**: die Anfrage, die der Connector etwa jede Minute sendet. Sie zeigt ecorize, dass der Connector läuft und ob er sein System erreicht, und ihre Antwort sagt dem Connector, was zu tun ist.
-
-## Das Protokoll im Überblick
+## Protokollübersicht
 
 ```mermaid
 sequenceDiagram
-    participant D as Zählerdatenbank
+    participant S as Quellsystem
     participant C as Connector
     participant E as ecorize
 
     loop Jedes Heartbeat-Intervall
-        C->>D: Datenbank öffnen
+        C->>S: Erreichbarkeit prüfen
         C->>E: POST /connector/heartbeat<br/>software, heartbeatIntervalSeconds, source
         E-->>C: mappings, refreshInventory
-        opt Gerade gestartet, oder refreshInventory ist true
-            C->>D: Orte, Zähler, Register lesen
+        opt Start oder refreshInventory ist true
+            C->>S: Gruppen, Geräte, Kanäle lesen
             C->>E: PUT /connector/inventory
         end
-        loop Für jede Zuordnung, Zeitfenster für Zeitfenster
-            C->>D: Werte im Zeitfenster lesen
+        loop Jede Zuordnung, Zeitfenster für Zeitfenster
+            C->>S: Werte im Zeitfenster lesen
             C->>E: POST /connector/mappings/{id}/values<br/>revision, window, values, clearWindow, status
         end
     end
-    Note over C,E: Was fehlschlägt, wird gemeldet: POST /connector/inventory/errors<br/>oder POST /connector/mappings/{id}/errors
+    Note over C,E: Fehler melden über POST /connector/inventory/errors<br/>oder POST /connector/mappings/{id}/errors
 ```
 
-| Anfrage                                       | Wann                                                                                                        |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `POST /api/v1/connector/heartbeat`            | Wenn der Connector startet, und dann in jedem Heartbeat-Intervall.                                          |
-| `PUT /api/v1/connector/inventory`             | Wenn der Connector startet, und wenn der Heartbeat `refreshInventory: true` antwortet.                      |
-| `POST /api/v1/connector/inventory/errors`     | Statt des Inventars, wenn es nicht gelesen werden kann oder ecorize es abgelehnt hat.                       |
-| `POST /api/v1/connector/mappings/{id}/values` | Für jede Zuordnung, die der Heartbeat ausgibt, ein Zeitfenster mit Werten nach dem anderen.                 |
-| `POST /api/v1/connector/mappings/{id}/errors` | Statt der Werte, wenn die Werte einer Zuordnung nicht gelesen werden können oder ecorize sie abgelehnt hat. |
+| Endpunkt                                                                                                                     | Zweck                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat)                       | Status melden und aktive Zuordnungen abrufen; in jedem Durchlauf          |
+| [`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory)                         | Vollständiges Inventar beim Start und bei `refreshInventory: true` senden |
+| [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors)         | Lese- oder Ablehnungsfehler statt des Inventars melden                    |
+| [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values) | Ein Zeitfenster mit Werten für eine Zuordnung senden                      |
+| [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) | Lese- oder Ablehnungsfehler statt der Werte einer Zuordnung melden        |
 
-Jede Anfrage trägt den API-Schlüssel als Bearer-Token: `Authorization: Bearer <API-Schlüssel>`. Zeiten sind ISO-8601-Zeitstempel in UTC, etwa `2026-06-09T12:00:00Z` oder `2026-06-09T12:00:00.000Z`.
+Grundregeln:
 
-## In 5 Minuten mit ecorize verbinden
+- **Standardmäßig zustandslos.** ecorize speichert den Synchronisationsstand (`checkedUntil`, `newestValueAt`, `revision`) und liefert ihn mit jedem Heartbeat zurück. Nur Quellen ohne historische Abfragen brauchen eine lokale Pufferung; siehe [Quellen ohne Historie](#quellen-ohne-historie).
+- **Zeitstempel müssen UTC mit abschließendem `Z` sein** (z. B. `2026-06-09T12:00:00Z` oder `2026-06-09T12:00:00.000Z`). Offsets – einschließlich `+00:00` – werden überall abgelehnt, außer in `datetime`-Attributen des Inventars. Achten Sie auf Standardformate (Python `isoformat()`, .NET `DateTimeOffset` `"O"`, PowerShell `Get-Date -Format o`) und auf Sommer-/Winterzeitumstellungen beim Umrechnen lokaler Zeitstempel.
+- **Keine überlappenden Durchläufe, pünktliche Heartbeats.** Überspringen Sie einen Takt, solange der vorherige Durchlauf noch läuft, damit keine doppelten Zeitfenster parallel gesendet werden. Begrenzen Sie beim Nachladen längerer Zeiträume die Anzahl der Zeitfenster pro Durchlauf, damit der nächste Heartbeat pünktlich gesendet wird.
+- **Abwärtskompatibilität.** Protokoll v1 nimmt nur kompatible Erweiterungen vor (neue Antwortfelder, neue optionale Anfragefelder). Ignorieren Sie unbekannte Felder in Antworten.
 
-Sie brauchen Node 24.11 oder neuer und einen Connector in ecorize mit seinem API-Schlüssel (Einstellungen → Connectoren → Connector erstellen).
+## Authentifizierung und Einrichtung
+
+1. Öffnen Sie in ecorize **Einstellungen → Connectoren** und erstellen Sie einen Connector.
+2. Wählen Sie **Ihr eigener Connector** und kopieren Sie die API-Basis-URL und den API-Schlüssel. Der Schlüssel wird nur einmal angezeigt.
+
+<img src="docs/images/de/setup-dialog.png" alt="Einrichtungsdialog für einen Connector in ecorize mit gewählter Option Ihr eigener Connector" width="480">
+
+Senden Sie den API-Schlüssel bei jeder Anfrage als Bearer-Token:
+
+- `Authorization: Bearer <API-Schlüssel>`
+- `Content-Type: application/json`
+
+Der Schlüssel identifiziert den Connector; die Endpunkte erwarten daher keine Connector-ID.
+
+Verbindung mit `curl` prüfen:
 
 ```sh
-cp .env.example .env
-# Setzen Sie in .env ECORIZE_API_KEY auf den API-Schlüssel des Connectors.
-# ECORIZE_URL ist schon https://api.ecorize.com.
-
-node --run simulate          # In einem Terminal: legt meters.db an und fügt laufend Werte hinzu.
-node --run check-inventory   # Optional: lässt ecorize das Inventar prüfen, ohne es zu speichern.
-node --run start             # In einem anderen Terminal: der Connector.
+curl -sS -X POST https://api.ecorize.com/api/v1/connector/heartbeat \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"software":{"name":"my-connector","version":"0.1.0"},"heartbeatIntervalSeconds":60,"source":{"status":"ok"}}'
 ```
 
-Der Simulator schreibt zuerst die Historie vom 1. Januar des Vorjahres bis jetzt, was einige Sekunden dauert, und fügt dann jeden neuen Wert hinzu, sobald seine Zeit vorbei ist. Der Connector sendet alle 60 Sekunden einen Heartbeat und überträgt das Inventar, sobald er startet:
+Alternativ können Sie Anfragen direkt in der [API-Referenz](https://api.ecorize.com/api/v1/docs) über **Authorize** und **Try it out** testen.
 
-```
-2026-06-09T12:00:30.112Z info Connector starting ecorize=https://api.ecorize.com database=./meters.db heartbeatIntervalSeconds=60
-2026-06-09T12:00:30.410Z info Heartbeat sent source=ok mappings=0 refreshInventory=true
-2026-06-09T12:00:30.655Z info Inventory pushed groups=7 devices=12 channels=21
-```
+## Heartbeat
 
-In ecorize ist der Connector nun online, mit den Zählern des Werks. Importieren Sie einige seiner Kanäle in Datenquellen und wählen Sie, ab wann. Innerhalb der nächsten Minute beginnt der Connector, ihre Werte zu senden, und holt die Historie in Zeitfenstern von 31 Tagen auf.
-
-| Variable                     | Standard      |                                                            |
-| ---------------------------- | ------------- | ---------------------------------------------------------- |
-| `ECORIZE_URL`                |               | Wo die API von ecorize ist: `https://api.ecorize.com`.     |
-| `ECORIZE_API_KEY`            |               | Der API-Schlüssel des Connectors.                          |
-| `DATABASE_PATH`              | `./meters.db` | Die Zählerdatenbank, für den Simulator und den Connector.  |
-| `HEARTBEAT_INTERVAL_SECONDS` | `60`          | Wie oft der Connector einen Heartbeat sendet, in Sekunden. |
-
-Die Skripte starten Node mit `--disable-warning=ExperimentalWarning`, da Node 24 `node:sqlite` noch experimentell nennt und bei jedem Start davor warnen würde, und mit `--env-file-if-exists=.env`, das die Variablen aus `.env` liest.
-
-## Den Code lesen
-
-Lesen Sie den Connector in dieser Reihenfolge:
-
-1. [`src/main.ts`](src/main.ts): liest die Einstellungen, startet den Connector und beendet ihn mit Strg+C.
-2. [`src/connector.ts`](src/connector.ts): die Schleife. In jedem Heartbeat-Intervall läuft ein Durchlauf: Heartbeat, Inventar, Werte. Nach Fehlern wartet sie jedes Mal länger.
-3. [`src/ecorize.ts`](src/ecorize.ts): die einzige Stelle, die mit ecorize spricht, ein einfaches `fetch` mit dem API-Schlüssel.
-4. [`src/meter-database.ts`](src/meter-database.ts): öffnet die Zählerdatenbank, nur lesend, und sagt dem Heartbeat, ob das geklappt hat.
-5. [`src/heartbeat.ts`](src/heartbeat.ts): Schritt 1, der Heartbeat.
-6. [`src/inventory.ts`](src/inventory.ts): Schritt 2, das Inventar.
-7. [`src/values.ts`](src/values.ts): Schritt 3, die Werte: die Fensterregel, `clearWindow`, Status, Punkte und Intervalle.
-8. [`src/errors.ts`](src/errors.ts): Schritt 4, ecorize mitteilen, was schiefging.
-
-Nicht Teil des Connectors:
-
-- [`src/check-inventory.ts`](src/check-inventory.ts): der Probelauf des Inventars.
-- [`src/simulator`](src/simulator): spielt Ihr Zählersystem. Er legt die Zählerdatenbank an und fügt laufend Werte hinzu. Jeder Wert ist eine Funktion seiner Zeit, sodass dieselbe Zeit immer denselben Wert bekommt.
-
-## Die Zählerdatenbank
-
-Die Zählerdatenbank ist eine SQLite-Datei, `meters.db`. Öffnen Sie sie mit einem beliebigen SQLite-Werkzeug, um sich umzusehen. Zeiten sind Unix-Zeiten in Sekunden, in UTC: `datetime(time, 'unixepoch')` zeigt sie als Datum.
-
-| Tabelle     | Spalten                                                                                                                                                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `locations` | `id`, `parent_id`, `name`, `kind`: `site`, `building`, `distribution_board` oder keine                                                                                                                                                                       |
-| `meters`    | `id` (die Zählernummer), `location_id`, `name`, `medium`, `manufacturer`, `serial_number`, `ct_ratio`, `rated_current`, `calibrated`, `calibration_due`, `installed_at`, `reading_interval` (Sekunden), `status` (`online` oder `offline`), `status_message` |
-| `registers` | `meter_id`, `id` (die OBIS-Kennzahl oder der eigene Code des Registers), `name`, `unit`, `kind`, `origin`, `obis_code`                                                                                                                                       |
-| `readings`  | `meter_id`, `register_id`, `time`, `value`: die Zählerstände der `cumulative`-Register                                                                                                                                                                       |
-| `intervals` | `meter_id`, `register_id`, `start_time`, `end_time`, `value`: die Werte der `per_period`- und `average`-Register                                                                                                                                             |
-
-Das `kind` eines Registers sagt, was seine Werte sind: `cumulative`-Register haben Zählerstände, die nur steigen, `per_period`-Register haben, was jeder Zeitraum verbraucht oder erzeugt hat, und `average`-Register den Mittelwert jedes Zeitraums. Sein `origin` sagt, wie sie zustande kamen: vom Zähler `measured` (gemessen), `estimated` (geschätzt) oder aus anderen Werten `calculated` (berechnet).
-
-Das Werk Nord hat zwei Produktionshallen mit Zweischichtbetrieb an Werktagen, eine Druckluftstation, ein Verwaltungsgebäude mit Kantine und eine Gasheizung:
-
-```
-Werk Nord (Standort)
-├── Gaszähler Heizung                     7-0:3.0.0 Volumen, täglich abgelesen; WAERMEMENGE Energie je Tag, berechnet
-├── Außenbeleuchtung Hof (virtueller Zähler) SCHAETZWERT Energie je 15 Minuten, geschätzt
-├── Niederspannungshauptverteilung NSHV (Unterverteilung)
-│   └── Hauptzähler Einspeisung           1.8.0 Zählerstände, 1.29.0 Verbrauch, 1.4.0 Leistung, 13.7.0 Leistungsfaktor
-├── Halle 1 (Gebäude)
-│   ├── BDE-Terminal Halle 1              GUT Gutteile je 15 Minuten
-│   ├── Unterverteilung UV 1.2 (Unterverteilung)
-│   │   └── Halle 1 Fertigung             1.8.0, 1.29.0
-│   └── Druckluftzentrale (ohne Art)
-│       ├── Druckluftstation Kompressoren 1.8.0, 1.29.0
-│       └── Druckluft Netzeinspeisung     V Volumen, Q Volumenstrom
-├── Halle 2 (Gebäude)
-│   └── Halle 2 Montage                   1.8.0, 1.29.0
-└── Verwaltungsgebäude (Gebäude)
-    ├── Verwaltungsgebäude                1.8.0, 1.29.0
-    ├── Kantine (Funkmodul gestört)       1.8.0, offline
-    └── Wetterstation Dach                TA Außentemperatur, stündlich
-Messkoffer 2 – Absauganlage Halle 2       1.4.0 Leistung (ein mobiler Logger, ohne Ort)
-```
-
-Die Daten erzählen eine Geschichte, damit die Auswertungen in ecorize etwas zeigen:
-
-- Die Hallen folgen der Produktion: zwei Schichten an Werktagen, einige Samstagsschichten, eine niedrige Grundlast am Wochenende und eine Pause zwischen Weihnachten und Neujahr. Halle 1 verbraucht Strom im Verhältnis zu den Gutteilen, die das BDE-Terminal zählt.
-- Die Druckluftstation verbraucht am Wochenende fast die Hälfte ihres Stroms an Werktagen: Das Netz hat Leckagen.
-- Das Verwaltungsgebäude verbraucht Strom während der Bürozeiten, und an heißen Nachmittagen mehr für die Kühlung.
-- Das Heizgas folgt der Außentemperatur der Wetterstation: Je kälter der Tag, desto mehr Gas. Das Zählersystem berechnet seine Energie aus dem Volumen, mit dem Brennwert des Gases.
-- Die Außenbeleuchtung des Hofs hat keinen eigenen Zähler: Das Zählersystem schätzt ihren Verbrauch aus ihrer Anschlussleistung, 9 kW, solange es dunkel ist.
-- Der Hauptzähler misst alles dahinter, dazu die Kantine, die Außenbeleuchtung und was sonst keinen eigenen Zähler hat.
-- Die Zählerstände eines Zählers sind genau die Summe seines Verbrauchs und steigen nur.
-
-Der Kantinenzähler ist absichtlich gestört: Sein Funkmodul antwortet nicht, daher hat die Datenbank keine Werte von ihm. Importieren Sie einen seiner Kanäle, um zu sehen, wie ecorize eine fehlschlagende Zuordnung zeigt.
-
-## Der Heartbeat
-
-Jeder Durchlauf beginnt mit dem Heartbeat ([`sendHeartbeat`](src/heartbeat.ts)). Er nennt die Software des Connectors und ihre Version, wie oft er einen Heartbeat sendet und ob er sein Quellsystem erreicht:
+Beginnen Sie jeden Durchlauf mit [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat):
 
 <!-- request: POST /connector/heartbeat -->
 
@@ -198,11 +109,11 @@ Jeder Durchlauf beginnt mit dem Heartbeat ([`sendHeartbeat`](src/heartbeat.ts)).
 }
 ```
 
-- `software.name` bleibt über die Versionen Ihres Connectors gleich, und `version` unterscheidet sie. ecorize zeigt beides beim Connector.
-- `heartbeatIntervalSeconds` sagt ecorize, wann der nächste Heartbeat zu erwarten ist. Nach drei verpassten Heartbeats zeigt ecorize den Connector als offline.
-- `source` sagt, ob der Connector sein System erreicht, mit Name und Version des Systems, wenn der Connector sie kennt. Unter [Fehler und Nachrichten](#fehler-und-nachrichten) steht, was gilt, wenn nicht.
+- `software.name` identifiziert Ihre Connector-Software über Releases hinweg; `software.version` nennt die Version.
+- `heartbeatIntervalSeconds` gibt den erwarteten Abstand zwischen Heartbeats an. Nach 20 verpassten Heartbeats in Folge markiert ecorize den Connector als offline.
+- `source` meldet, ob das Quellsystem erreichbar ist, optional mit `name` und `version`. Für nicht erreichbare Quellsysteme siehe [Fehler und HTTP-Statuscodes](#fehler-und-http-statuscodes).
 
-ecorize antwortet mit den Zuordnungen, für die Werte zu senden sind, und ob es das Inventar haben möchte:
+Antwort:
 
 <!-- response: POST /connector/heartbeat -->
 
@@ -226,13 +137,20 @@ ecorize antwortet mit den Zuordnungen, für die Werte zu senden sind, und ob es 
 }
 ```
 
-Eine Zuordnung (`mapping`) ist ein Kanal, den ein Nutzer importiert hat: `deviceId` und `channelId` sind die IDs aus Ihrem Inventar. `requestedFrom` ist der Zeitpunkt, ab dem der Nutzer die Werte möchte, `checkedUntil` ist, wie weit der Connector bisher nachgesehen hat, und `newestValueAt` ist das Ende des neuesten Werts, den er gesendet hat: [die Fensterregel](#zeitfenster-und-die-fensterregel) nutzt alle drei. `temporalType` und `revision` sind weiter unten erklärt.
+Jeder Eintrag in `mappings` ist ein Kanal, der in eine Datenquelle in ecorize importiert wurde. `deviceId` und `channelId` stammen aus Ihrem Inventar; `requestedFrom`, `checkedUntil` und `newestValueAt` steuern die [Zeitfensterberechnung](#zeitfenster-und-verspätete-werte).
 
-Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize können einer Antwort Felder hinzufügen, und Ihr Connector sollte sie ignorieren.
+Unter **Einstellungen → Connectoren** zeigt ecorize den gemeldeten Heartbeat- und Inventarstatus an:
 
-## Von der Datenbank zum Inventar
+![Connector-Zeile in ecorize mit Online-Status, Software, Quellsystem und Inventar-Zeitstempel](docs/images/de/connector-online.png)
 
-[`readInventory`](src/inventory.ts) macht aus den Tabellen das Inventar: aus Orten Gruppen, aus Zählern Geräte und aus Registern Kanäle. Das Inventar besteht aus flachen Listen, die über IDs aufeinander verweisen. Hier ist ein Teil des Inventars des Beispiels, mit einigen seiner Attribute. Es ist für sich ein vollständiges Inventar: Jede ID, auf die es verweist, ist darin enthalten.
+1. **Zuletzt online**: Zeitpunkt des letzten Heartbeats.
+2. **Software**: `software.name` und `software.version`.
+3. **Quellsystem**: `source.status` mit `source.name`, `source.version` oder der gemeldeten Fehlermeldung.
+4. **Inventar aktualisiert**: Zeitpunkt der letzten Inventarübertragung.
+
+## Inventar
+
+[`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory) ersetzt das gesamte Inventar des Connectors durch einen Schnappschuss aller verfügbaren Gruppen, Geräte und Kanäle:
 
 <!-- request: PUT /connector/inventory -->
 
@@ -259,24 +177,9 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
         "unit": "A"
       },
       {
-        "key": "calibrated",
-        "label": { "en": "Calibrated", "de": "Geeicht" },
-        "type": "boolean"
-      },
-      {
-        "key": "calibrationDue",
-        "label": { "en": "Calibration due", "de": "Eichfrist bis" },
-        "type": "date"
-      },
-      {
         "key": "installedAt",
         "label": { "en": "Installed", "de": "Eingebaut" },
         "type": "datetime"
-      },
-      {
-        "key": "readingInterval",
-        "label": { "en": "Reading interval", "de": "Ableseintervall" },
-        "type": "duration"
       }
     ],
     "channelAttributes": [
@@ -289,8 +192,6 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
   },
   "groups": [
     { "id": "WN", "parentId": null, "kind": "site", "name": "Werk Nord" },
-    { "id": "WN-H1", "parentId": "WN", "kind": "building", "name": "Halle 1" },
-    { "id": "WN-H1-DLZ", "parentId": "WN-H1", "name": "Druckluftzentrale" },
     {
       "id": "WN-NSHV",
       "parentId": "WN",
@@ -306,23 +207,7 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
       "attributes": {
         "serialNumber": "71234561",
         "ratedCurrent": 5,
-        "calibrated": true,
-        "calibrationDue": "2029-12-31",
-        "installedAt": "2019-11-26T08:15:00+01:00",
-        "readingInterval": 900
-      }
-    },
-    {
-      "id": "DLZ-VM-01",
-      "groupId": "WN-H1-DLZ",
-      "name": "Druckluft Netzeinspeisung",
-      "attributes": {
-        "serialNumber": "40812277",
-        "ratedCurrent": null,
-        "calibrated": false,
-        "calibrationDue": null,
-        "installedAt": "2020-02-04T07:50:00+01:00",
-        "readingInterval": 900
+        "installedAt": "2019-11-26T08:15:00+01:00"
       }
     },
     {
@@ -332,10 +217,7 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
       "attributes": {
         "serialNumber": "04418093",
         "ratedCurrent": null,
-        "calibrated": true,
-        "calibrationDue": "2032-12-31",
-        "installedAt": "2022-10-12T09:10:00+02:00",
-        "readingInterval": 86400
+        "installedAt": "2022-10-12T09:10:00+02:00"
       }
     },
     {
@@ -345,10 +227,7 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
       "attributes": {
         "serialNumber": null,
         "ratedCurrent": null,
-        "calibrated": false,
-        "calibrationDue": null,
-        "installedAt": "2024-01-15T10:00:00+01:00",
-        "readingInterval": 900
+        "installedAt": "2024-01-15T10:00:00+01:00"
       }
     },
     {
@@ -358,10 +237,7 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
       "attributes": {
         "serialNumber": "2219-0042",
         "ratedCurrent": null,
-        "calibrated": false,
-        "calibrationDue": null,
-        "installedAt": null,
-        "readingInterval": 900
+        "installedAt": null
       }
     }
   ],
@@ -393,16 +269,6 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
       "cadenceSeconds": 900,
       "dataOrigin": "measured",
       "attributes": { "obisCode": "1-0:13.7.0" }
-    },
-    {
-      "deviceId": "DLZ-VM-01",
-      "id": "V",
-      "name": "Volumen (Normzustand)",
-      "unit": "Nm³",
-      "temporalType": "point",
-      "cadenceSeconds": 900,
-      "dataOrigin": "measured",
-      "attributes": { "obisCode": null }
     },
     {
       "deviceId": "7ELS0004418093",
@@ -437,13 +303,15 @@ Lesen Sie nur die Felder, die Sie brauchen: Spätere Versionen von ecorize könn
 }
 ```
 
-- **Gruppen** verschachteln sich über `parentId` bis zu 32 Ebenen tief; auf der obersten Ebene ist `parentId` `null`. Eine Gruppe kann eine `kind` (Art) haben, eine der `groupKinds` des Schemas. Die Druckluftzentrale, ein Raum, hat keine.
-- **Geräte** sind in einer Gruppe oder auf der obersten Ebene mit `groupId: null`, wie der mobile Logger. Importiert ein Nutzer die Kanäle eines Geräts, legt ecorize ihre Datenquellen standardmäßig in einen Zähler, der nach dem Gerät benannt ist.
-- **Kanäle** gehören zu einem Gerät. `unit` ist die Einheit ihrer Werte, etwa `kWh`: Die Datenquelle bekommt die Einheit des Unternehmens mit genau diesem Namen. Einheiten, die ecorize noch nicht kennt, etwa `Nm³`, wählt der Nutzer beim Importieren. Ein Kanal ohne Einheit, wie der Leistungsfaktor, lässt sie weg. `temporalType`, `cadenceSeconds` und `dataOrigin` erklären die nächsten Abschnitte.
-- **Das Schema** deklariert einmal die Arten von Gruppen und die Attribute von Geräten und Kanälen, mit einer Bezeichnung in jeder Sprache. ecorize zeigt die Attribute als Spalten, damit Nutzer Kanäle unterscheiden können. Ein Attribut ist ein `string`, eine `number` (mit optionaler `unit`), ein `boolean`, ein `date` (ein ISO-8601-Datum wie `2029-12-31`, überall derselbe Tag), ein `datetime` (ein ISO-8601-Zeitstempel mit Offset) oder eine `duration` (eine Anzahl Sekunden). Ein Wert kann `null` sein, wenn er unbekannt ist, etwa wann der mobile Logger eingebaut wurde. Schlüssel sind ein Buchstabe, gefolgt von bis zu 63 Buchstaben, Ziffern oder Unterstrichen.
-- **Namen** sind die des Quellsystems, in welcher Sprache es sie auch führt. Ein Name darf leer sein: ecorize zeigt dann einen Platzhalter.
+- **`groups`**: Optionale Hierarchie mit bis zu 32 Ebenen über `parentId` (`null` auf oberster Ebene). `kind` muss einem Schlüssel in `schema.groupKinds` entsprechen.
+- **`devices`**: Gehören über `groupId` zu einer Gruppe oder stehen mit `groupId: null` auf oberster Ebene. Beim Import legt ecorize die Datenquellen eines Geräts standardmäßig in einen nach dem Gerät benannten Zähler.
+- **`channels`**: Gehören über `deviceId` zu einem Gerät. `unit` wird exakt nach Namen einer Einheit des Unternehmens zugeordnet (für dimensionslose Werte weglassen).
+- **`schema`**: Optional. Deklariert `groupKinds`, `deviceAttributes` und `channelAttributes` mit lokalisierten Bezeichnungen (mindestens ein BCP-47-Sprachtag). Attributtypen: `string`, `number` (optionale `unit`), `boolean`, `date` (`YYYY-MM-DD`), `datetime` (ISO 8601 mit Zeitzonen-Offset), `duration` (nicht-negative Sekunden). Unbekannte Attributwerte dürfen `null` sein oder weggelassen werden. Schlüssel müssen `/^[A-Za-z][A-Za-z0-9_]{0,63}$/` entsprechen.
+- **`name`**: Name aus dem Quellsystem; darf leer sein (ecorize zeigt dann einen Platzhalter).
 
-ecorize antwortet, wie viele Gruppen, Geräte und Kanäle es gespeichert hat:
+Nur `groups`, `devices` und `channels` sind Pflichtfelder, und jede Liste darf leer sein. Unbekannte Felder werden abgelehnt.
+
+Antwort:
 
 <!-- response: PUT /connector/inventory -->
 
@@ -451,43 +319,82 @@ ecorize antwortet, wie viele Gruppen, Geräte und Kanäle es gespeichert hat:
 {
   "connectorId": "0e5c4a8e-4b8f-4e43-9a51-6f0c1d2b7a94",
   "stored": true,
-  "groups": 7,
-  "devices": 12,
-  "channels": 21
+  "groups": 2,
+  "devices": 4,
+  "channels": 6
 }
 ```
 
-ecorize ersetzt mit jeder Übertragung das ganze Inventar, übertragen Sie es also immer vollständig. Zuordnungen von Kanälen, die nicht mehr darin sind, bleiben erhalten. Das Beispiel überträgt es, sobald es startet, da sich die Zählerdatenbank geändert haben kann, während es gestoppt war, und immer dann, wenn der Heartbeat mit `refreshInventory: true` danach fragt, etwa wenn ein Nutzer es in ecorize anfordert. Wenn Ihr System Ihnen sagt, wann es sich ändert, etwa wenn ein Zähler hinzukommt, können Sie es auch dann übertragen.
+Übertragen Sie das vollständige Inventar beim Start, immer wenn ein Heartbeat `refreshInventory: true` liefert, und optional bei Änderungen im Quellsystem. Schlägt das Lesen fehl, melden Sie den Fehler über [`POST /connector/inventory/errors`](#fehler-und-http-statuscodes); damit wird `refreshInventory` ebenfalls zurückgesetzt.
 
-## IDs
+Entfernte Kanäle löschen bestehende Connector-Zuordnungen nicht: Der Heartbeat liefert sie weiterhin aus, und der Connector sollte `error_not_found` melden.
 
-Gruppen, Geräte und Kanäle haben je eine ID, die der Connector wählt. ecorize zerlegt, kürzt oder ändert sie nie: Jede Zeichenkette mit 1 bis 512 Zeichen funktioniert und wird exakt verglichen. Für ecorize ist eine ID undurchsichtig.
+In ecorize (**Aus einem Connector importieren**) wählen Benutzer Kanäle aus dem übertragenen Inventar:
 
-**Die ID eines Geräts oder Kanals darf sich nie ändern.** Eine Zuordnung verweist über die IDs seines Geräts und seine eigene auf ihren Kanal. Ändert sich eine ID, sieht ecorize einen neuen Kanal, und die Zuordnung des alten bekommt keine Werte mehr.
+![Kanäle aus dem Inventar eines Connectors in ecorize wählen](docs/images/de/import-channels.png)
 
-Verwenden Sie also die eigenen Schlüssel des Quellsystems, die gleich bleiben: hier die Zählernummer als ID des Geräts und die OBIS-Kennzahl oder den Code des Registers als ID des Kanals. Verwenden Sie nie eine Position in einer Liste oder einen Schlüssel, den eine Neuinstallation oder ein Import des Quellsystems neu nummeriert. Ist ein Kanal nur über mehrere Schlüssel eindeutig, fügen Sie sie zu einer ID zusammen, etwa `meter-17/1-0:1.8.0`, oder kodieren Sie sie, etwa als base64url eines JSON-Arrays.
+1. **Gruppen**, verschachtelt nach `parentId`.
+2. **Gerät**, in der Gruppe seiner `groupId`.
+3. **Kanäle**, aufgelistet nach `name`. Jeder gewählte Kanal wird eine Datenquelle.
+4. **Kanalattribut** aus `schema.channelAttributes` (`obisCode`), dargestellt als Spalte.
+5. **`unit` des Kanals**, im nächsten Schritt einer Einheit in ecorize zugeordnet.
+6. **Inventar aktualisieren** setzt `refreshInventory: true` beim nächsten Heartbeat.
 
-Eine Geräte-ID ist innerhalb des Connectors eindeutig, eine Kanal-ID innerhalb ihres Geräts und eine Gruppen-ID unter den Gruppen.
+### IDs
 
-## Zeitliche Typen
+Gruppen-, Geräte- und Kanal-IDs sind beliebige Zeichenketten mit 1–512 Zeichen, die exakt verglichen werden (nie zerlegt, gekürzt oder verändert). Gruppen-IDs sind innerhalb des Connectors eindeutig, Geräte-IDs innerhalb des Connectors und Kanal-IDs innerhalb ihres Geräts.
 
-Werte sind Punkte oder Intervalle:
+**Geräte- und Kanal-IDs dürfen sich nie ändern.** Zuordnungen verweisen über `(deviceId, channelId)`; eine geänderte ID bricht die Zuordnung. Verwenden Sie stabile Schlüssel des Quellsystems (bei Bedarf zusammengesetzt, etwa `meter-17/1-0:1.8.0`), niemals Listenpositionen oder neu nummerierte Surrogatschlüssel.
 
-- Ein **Punkt** ist ein Wert zu einem Zeitpunkt, etwa ein Zählerstand: `{ "time": "2026-06-09T12:15:00Z", "value": 4712.3 }`.
-- Ein **Intervall** ist ein Wert über eine Zeitspanne, etwa der Verbrauch von 15 Minuten: `{ "startTime": "2026-06-09T12:00:00Z", "endTime": "2026-06-09T12:15:00Z", "value": 42.5 }`.
+### Zeitliche Typen
 
-Ein Kanal setzt `temporalType`, wenn sein Register ihn festlegt. Hier sind die Zählerstände der `cumulative`-Register `point`s, und die Werte der `per_period`-Register, etwa der Verbrauch jeder Viertelstunde oder die Gutteile, `interval`s.
+- **`point`**: Wert zu einem Zeitpunkt, z. B. ein Zählerstand (`{ "time": "2026-06-09T12:15:00Z", "value": 4712.3 }`).
+- **`interval`**: Wert über eine Zeitspanne, z. B. 15-Minuten-Verbrauch (`{ "startTime": "2026-06-09T12:00:00Z", "endTime": "2026-06-09T12:15:00Z", "value": 42.5 }`).
 
-Ein Kanal lässt `temporalType` weg, wenn seine Werte beides sein können, etwa die mittlere Leistung jeder Viertelstunde oder die mittlere Außentemperatur jeder Stunde: Jeder ist der Mittelwert über sein Intervall oder ein Wert an dessen Ende. Der Nutzer wählt dann beim Importieren des Kanals, und der Heartbeat gibt die Zuordnung mit dem gewählten `temporalType` aus. Der Connector sendet die Werte in dieser Form: die Intervalle, wie sie sind, oder jedes Intervall als Punkt an seinem Ende, sobald es vollständig war (siehe [`readValues`](src/values.ts)).
+Setzen Sie `temporalType` am Kanal, wenn das Quellsystem den Typ vorgibt. Lassen Sie `temporalType` weg, wenn Werte beides sein können (z. B. 15-Minuten-Mittelwerte der Leistung): Der Benutzer wählt beim Import, und der Heartbeat liefert das gewählte `temporalType` an der Zuordnung zurück. Werden Intervalle als Punkte angefordert, senden Sie jedes abgeschlossene Intervall an seinem `endTime`.
 
-## Kadenz und Datenherkunft
+![Auswahl von Neue Daten abrufen ab und zeitlichem Typ beim Connector-Import](docs/images/de/import-settings.png)
 
-- **`cadenceSeconds`** ist, wie oft neue Werte eines Kanals im Quellsystem ankommen, in Sekunden. Hier ist es das Ableseintervall des Zählers: 900 für die Zähler, die alle 15 Minuten abgelesen werden, 3600 für die Wetterstation und 86400 für den Gaszähler, dessen Zählerstände einmal am Tag ankommen. ecorize erwartet neue Werte in diesem Takt und sagt dem Nutzer, wenn die Werte einer Datenquelle überfällig sind. Die Kadenz kann sich davon unterscheiden, wie weit die Werte auseinanderliegen: Ein System, das die Werte jeder Viertelstunde einmal nachts erhält, hat eine Kadenz von 86400. Lassen Sie sie weg, wenn Werte nicht in einem regelmäßigen Takt ankommen: ecorize erkennt sie dann daran, wie sie ankommen.
-- **`dataOrigin`** ist, wie die Werte eines Kanals zustande kamen: `measured` (gemessen), `estimated` (geschätzt) oder `calculated` (berechnet). Jeder Kanal braucht eine. Die meisten hier sind `measured`. Die Energie des Heizgases berechnet das Zählersystem aus dem Gasvolumen (`calculated`), und die Außenbeleuchtung, die keinen eigenen Zähler hat, wird aus ihrer Anschlussleistung geschätzt (`estimated`). Die Datenquelle übernimmt die Datenherkunft, und mit ihr jeder Wert, den ecorize daraus berechnet, sodass Berichte gemessene Daten von Schätzungen unterscheiden können. Die Datenherkunft eines Kanals soll gleich bleiben: Werte, die anders zustande kamen, sind ein anderer Kanal.
+1. **Neue Daten abrufen ab** wird zu `requestedFrom` der Zuordnung.
+2. **Zeitlicher Typ** erscheint, wenn der Kanal `temporalType` weglässt.
 
-## Zeitfenster und die Fensterregel
+### Kadenz und Datenherkunft
 
-Der Connector sendet die Werte einer Zuordnung Zeitfenster für Zeitfenster, höchstens 31 Tage pro Anfrage ([`syncMapping`](src/values.ts)):
+- **`cadenceSeconds`**: Wie oft neue Werte im Quellsystem eintreffen, in Sekunden (für die Überfälligkeitsprüfung). Das kann vom Abstand der Werte abweichen – 15-Minuten-Werte, die einmal nachts übertragen werden, haben z. B. `cadenceSeconds: 86400`. Bei unregelmäßigem Eingang weglassen, damit ecorize die Kadenz automatisch erkennt.
+- **`dataOrigin`**: `measured` (Standard, wenn weggelassen), `estimated` oder `calculated`. Wird auf die Datenquelle übernommen und in Berechnungen weitergeführt. Werte mit anderer Datenherkunft gehören in einen eigenen Kanal.
+
+### Probelauf-Validierung
+
+Mit `?dryRun=true` prüft ecorize das Inventar, ohne es zu speichern oder `refreshInventory` zurückzusetzen:
+
+```sh
+curl -sS -X PUT "https://api.ecorize.com/api/v1/connector/inventory?dryRun=true" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d @inventory.json
+```
+
+Ein gültiger Probelauf liefert `200` mit `"stored": false`. Eine ungültige Anfrage ändert nichts und liefert `400` mit allen Prüffehlern (eindeutige IDs, gültige Gruppen-/Gerätereferenzen, zyklenfreie Gruppen bis 32 Ebenen, deklarierte Arten/Attribute, passende Werttypen):
+
+<!-- response: PUT /connector/inventory 400 -->
+
+```json
+{
+  "code": "INVALID_REQUEST",
+  "message": "The request is invalid.",
+  "issues": [
+    { "path": ["groups", 2, "parentId"], "message": "No group has this id." },
+    {
+      "path": ["devices", 5, "attributes", "ratedCurrent"],
+      "message": "The value must be a number, or null."
+    }
+  ]
+}
+```
+
+## Werte senden
+
+Senden Sie die Werte jeder vom Heartbeat gelieferten Zuordnung über [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values), ein Zeitfenster nach dem anderen:
 
 <!-- request: POST /connector/mappings/{id}/values -->
 
@@ -508,65 +415,14 @@ Der Connector sendet die Werte einer Zuordnung Zeitfenster für Zeitfenster, hö
 }
 ```
 
-- `window` ist die Zeitspanne, die der Connector gelesen hat. Es ist Pflicht, auch wenn die Quelle darin keine Werte hat: `to` sagt ecorize, wie weit der Connector nachgesehen hat, und der nächste Heartbeat gibt es als `checkedUntil` der Zuordnung aus. ecorize zeigt es als „Abgerufen bis“.
-- `values` sind alle Werte, die die Quelle im Zeitfenster hat, in der Form des `temporalType` der Zuordnung, den die Anfrage wiederholt. Sie müssen im Zeitfenster liegen.
-- `status` ist `in_sync`, wenn das Zeitfenster bis zur Gegenwart reicht, und `catching_up`, solange es mehr zu senden gibt.
-- `clearWindow` lässt das Zeitfenster ersetzen, was ecorize darin hat. Siehe [die nächsten Abschnitte](#ein-zeitfenster-ersetzen-clearwindow-und-onconflict).
+- **`window`**: Der abgefragte Zeitraum (`to >= from`). Senden Sie auch leere Zeitfenster: `window.to` rückt `checkedUntil` („Abgerufen bis“ in ecorize) weiter.
+- **`values`**: Alle numerischen Werte im Zeitfenster passend zum `temporalType` der Zuordnung. Fehlende oder nicht-numerische Werte weglassen; Zahlen als JSON-Zahlen senden, nicht als Zeichenketten.
+- **`status`**: `in_sync`, wenn das Zeitfenster die Gegenwart erreicht, sonst `catching_up`.
+- **`clearWindow`**: Ersetzt gespeicherte Werte im Zeitfenster; alle gesendeten Werte müssen dann innerhalb von `[window.from, window.to]` liegen.
 
-**Wo ein Zeitfenster beginnt.** In jedem Durchlauf beginnt das erste Zeitfenster einer Zuordnung bei ([`windowStart`](src/values.ts)):
+Das Protokoll begrenzt die Länge eines Zeitfensters nicht. Dimensionieren Sie Zeitfenster auf einige tausend Werte pro Anfrage (das Beispiel begrenzt auf 31 Tage bei 15-Minuten-Werten).
 
-```
-from = max(requestedFrom, newestValueAt, checkedUntil − Ableseintervall − 1 Tag)
-```
-
-wobei `newestValueAt` und `checkedUntil` wegfallen, solange sie `null` sind. In Worten: beim neuesten gesendeten Wert weitermachen, aber höchstens einen Tag und ein Ableseintervall vor dem zurückblicken, wie weit der Connector schon nachgesehen hat, und nie vor dem Zeitpunkt beginnen, ab dem der Nutzer die Werte möchte.
-
-**Wo es endet.** `to = min(from + 31 Tage, jetzt)`. Erreicht `to` die Gegenwart, ist die Zuordnung bis zum nächsten Durchlauf synchron. Sonst wird das Zeitfenster mit `catching_up` gesendet, und das nächste beginnt sofort bei seinem `to`. Damit eine lange Historie nicht die neuesten Werte der anderen Zuordnungen oder den Heartbeat aufhält, sendet das Beispiel höchstens vier Zeitfenster pro Zuordnung und Durchlauf, beginnt mit den Zuordnungen, die am weitesten sind, und hört auf, wenn der nächste Heartbeat fällig ist.
-
-Wie die Regel sich auswirkt:
-
-| Situation                                                                            | `from`                                                                         |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Die erste Synchronisierung: noch keine Werte gesendet                                | `requestedFrom`                                                                |
-| Normalbetrieb: Werte kommen an, wie sie gemessen werden                              | `newestValueAt`, etwa dort, wo das letzte Zeitfenster endete                   |
-| Ein Zählerstand, der verspätet ankommt, wie der des Gaszählers                       | `newestValueAt`, der letzte Zählerstand, bis der verspätete da ist             |
-| Keine Werte seit mehr als einem Tag, etwa ein abgeschalteter Zähler                  | Ein Tag und ein Ableseintervall vor `checkedUntil`                             |
-| Ein Nutzer ändert die Zuordnung, etwa „Neue Daten abrufen ab“ auf ein früheres Datum | `requestedFrom`: ecorize entfernt die Werte und beginnt die Zuordnung von vorn |
-
-Ändert ein Nutzer eine Zuordnung, entfernt ecorize die Werte ihrer Datenquelle, erhöht ihre `revision` und gibt sie mit `checkedUntil` und `newestValueAt` auf `null` zurückgesetzt aus: Die Regel beginnt dann beim neuen `requestedFrom`, wie bei einer ersten Synchronisierung.
-
-## Verspätete Werte und Lücken
-
-Werte erreichen das Quellsystem oft verspätet. Der Gaszähler hier wird um Mitternacht abgelesen, sein Zählerstand erreicht die Zählerdatenbank aber erst am nächsten Morgen um 06:00. Zwischen Mitternacht und 06:00 sieht der Connector über Mitternacht hinaus nach und findet nichts Neues. Ein Connector, der einfach am Ende seines letzten Zeitfensters weitermachte, sähe nie wieder bei Mitternacht nach und verpasste den Zählerstand.
-
-Deshalb beginnt ein Zeitfenster beim neuesten gesendeten Wert statt am Ende des letzten Zeitfensters: Bis der Zählerstand von Mitternacht da ist, beginnt jedes Zeitfenster beim Zählerstand der Mitternacht davor und findet so den neuen, sobald er ankommt. Die Zeitfenster, die ohne ihn über Mitternacht hinaus nachsahen, haben nicht geschadet, denn [ein Zeitfenster ersetzt sich selbst](#ein-zeitfenster-ersetzen-clearwindow-und-onconflict). Dasselbe gilt für die Energie des Gases, ein tägliches Intervall, das es erst gibt, wenn das Volumen des Tages bekannt ist.
-
-Nur beim neuesten Wert zu beginnen, ginge bei einem Zähler schief, der lange nichts liefert, etwa einem, der einen Monat lang abgeschaltet war, oder dem gestörten Kantinenzähler, hätte er einmal Zählerstände gehabt: Jeder Durchlauf läse die ganze Lücke erneut, und jedes Mal mehr. Daher beginnt das Zeitfenster höchstens einen Tag und ein Ableseintervall vor dem, wie weit der Connector schon nachgesehen hat. In ecorize wird eine Strecke von mindestens zwei Kadenzen ohne Werte nach dem neuesten als solche angezeigt, und eine Zuordnung, die nie einen Wert bekam, zeigt „Keine Werte aus dem Quellsystem“.
-
-Der Preis: Ein Wert, der die Zählerdatenbank mehr als einen Tag erreicht, nachdem der Connector über seine Zeit hinaus nachgesehen hat, wird nicht gesendet. Wenn Ihr System später sein kann, etwa ein Datenlogger, der einmal pro Woche hochlädt, erhöhen Sie `LATE_VALUES_MS` in [`values.ts`](src/values.ts) darauf, wie spät es sein kann. Ein längerer Rückblick kostet in jedem Durchlauf ein größeres Zeitfenster zum Lesen und Senden, sonst nichts.
-
-## Ein Zeitfenster ersetzen: clearWindow und onConflict
-
-Mit `clearWindow` entfernt ecorize zuerst die Werte, die die Datenquelle im Zeitfenster hat, und speichert dann die gesendeten Werte. Ein erneut gesendetes Zeitfenster ersetzt sich also selbst, wodurch jede Anfrage gefahrlos wiederholt werden kann:
-
-- Eine Anfrage, die in eine Zeitüberschreitung lief oder deren Antwort verloren ging, kann einfach erneut gesendet werden. Nichts wird je doppelt gespeichert.
-- Ein Zählerstand, den das Zählersystem korrigiert hat, wird mit dem nächsten Zeitfenster gesendet, das ihn abdeckt, und ersetzt den alten.
-- Ein Wert, den die Quelle nicht mehr hat, verschwindet auch aus ecorize, da das ohne ihn gesendete Zeitfenster ihn ersetzt.
-
-Die Werte eines Zeitfensters müssen also genau die Werte sein, die die Quelle darin hat:
-
-- **Intervalle**: `"clearWindow": true` entfernt die Intervalle, die im Zeitfenster liegen, also die, die bei `from` oder später beginnen und bei `to` oder früher enden. Der Connector sendet dieselben: die Intervalle im Zeitfenster.
-- **Punkte**: `"clearWindow": { "from": "inclusive", "to": "inclusive" }` entfernt die Punkte im Zeitfenster, einschließlich eines Punkts genau bei `from` oder `to`. Der Connector liest dieselben: `time >= from AND time <= to`. Beide Enden gehören dazu, damit der Zählerstand bei `requestedFrom` Teil des ersten Zeitfensters ist. Ein Zeitfenster beginnt dann beim neuesten Zählerstand, den es erneut sendet: Er ersetzt sich selbst, was nichts ändert. Verwenden Sie `"exclusive"` für ein Ende, das Ihre Quelle nicht einschließt.
-
-`onConflict` sagt, was ecorize tut, wenn ein Wert mit einem kollidiert, den die Datenquelle außerhalb dessen hat, was `clearWindow` entfernt hat: Intervalle kollidieren, wenn sie sich überlappen, Punkte, wenn sie zur selben Zeit sind.
-
-- `reject`, der Standard: ecorize antwortet mit 409 und speichert nichts von der Anfrage.
-- `keep`: ecorize behält den vorhandenen Wert und lässt den neuen weg.
-- `overwrite`: ecorize entfernt den vorhandenen Wert und speichert den neuen.
-
-Mit `clearWindow` bleibt im Zeitfenster nichts, womit etwas kollidieren könnte, daher lässt das Beispiel `onConflict` weg. Verwenden Sie `keep` oder `overwrite`, wenn Ihr Connector keine ganzen Zeitfenster senden kann, etwa wenn die Quelle nur sagt, was seit der letzten Anfrage neu ist: Dann entfernte `clearWindow` Werte, die die Anfrage nicht erneut sendet.
-
-ecorize antwortet, was es getan hat:
+Antwort:
 
 <!-- response: POST /connector/mappings/{id}/values -->
 
@@ -574,26 +430,78 @@ ecorize antwortet, was es getan hat:
 { "ignored": false, "ingested": 2, "skipped": 0, "removed": 1 }
 ```
 
-`ingested` Werte wurden gespeichert, `skipped` wurden weggelassen, weil `onConflict` `keep` war, und `removed` Werte der Datenquelle wurden ersetzt. Hier der Zählerstand von 11:45, den das Zeitfenster erneut gesendet hat.
+`ingested` zählt gespeicherte Werte, `skipped` bei `onConflict: "keep"` übersprungene Werte und `removed` durch `clearWindow` oder `onConflict: "overwrite"` entfernte Werte.
 
-## Revisionen und ignored
+### Zeitfenster und verspätete Werte
 
-Jede Zuordnung, die der Heartbeat ausgibt, hat eine `revision`. Sie steigt, wenn ein Nutzer die Zuordnung ändert, etwa ihren Kanal oder „Neue Daten abrufen ab“, was die Werte ihrer Datenquelle entfernt. Der Connector sendet die Revision mit den Werten und Fehlern der Zuordnung zurück.
+Starten Sie das erste Zeitfenster eines Durchlaufs bei:
 
-Hat ein Nutzer die Zuordnung zwischen dem Heartbeat und der Anfrage geändert, ist die Revision veraltet: Die Werte wurden für die Zuordnung gelesen, wie sie war. ecorize speichert nichts und antwortet `"ignored": true` (mit `ingested`, `skipped` und `removed` jeweils 0). Der Connector sendet diese Zuordnung dann in diesem Durchlauf nicht weiter, und der nächste Heartbeat gibt sie so aus, wie sie jetzt ist. Eine Fehlermeldung mit veralteter Revision wird genauso ignoriert.
+```
+from = max(requestedFrom, newestValueAt, checkedUntil − Ableseintervall − Rückblick)
+```
 
-## Status
+Lassen Sie `newestValueAt` und `checkedUntil` weg, solange sie `null` sind, sowie `Ableseintervall`, wenn die Quelle kein festes Intervall hat (es stellt sicher, dass ein kurz vor `checkedUntil` endendes Intervall vollständig gelesen wird). Das Fenster endet bei `to = min(from + Fensterlänge, jetzt)`. Liegt `from` in der Zukunft (zukünftiges `requestedFrom`), überspringen Sie die Zuordnung, bis `from <= jetzt`. Ist `to < jetzt`, senden Sie `status: "catching_up"` und starten das nächste Fenster bei `to`.
 
-- **Die Quelle**, im Heartbeat: `ok`, wenn der Connector sein System erreicht, oder warum nicht: `error_connection_failed`, `error_auth_failed` oder `error_other`, mit einer `message`. ecorize zeigt ihn beim Connector.
-- **Eine Zuordnung**, mit jedem Zeitfenster: `in_sync`, wenn das Zeitfenster bis zur Gegenwart reicht, und `catching_up`, solange es mehr zu senden gibt. ecorize zeigt die Zuordnung als „Synchron“ oder „Holt auf“, mit dem, wie weit der Connector nachgesehen hat („Abgerufen bis“).
-- **Überfällige Werte**: Bei `in_sync` ist die Zeit von `to` bis zur Anfrage, wie weit Ihr Connector absichtlich hinter der Gegenwart bleibt. ecorize berücksichtigt das, wenn es mit der Kadenz des Kanals beurteilt, ob die Werte einer Datenquelle überfällig sind. Braucht Ihre Quelle also Zeit, um fertig aufzuzeichnen, etwa einen Tag, sehen Sie nur bis dahin nach: Das Warten wird Ihnen nicht angerechnet. Zeitfenster mit `catching_up` ändern das nicht, sodass eine Datenquelle trotzdem überfällig wird, während der Connector nach einem Ausfall aufholt.
-- **Die Software**, im Heartbeat: hier `ecorize-connector-example` und die Version aus `package.json`.
+| Fall                                             | Startpunkt `from`                                                          |
+| ------------------------------------------------ | -------------------------------------------------------------------------- |
+| Erster Abruf (`checkedUntil` ist `null`)         | `requestedFrom`                                                            |
+| Normalbetrieb                                    | `newestValueAt`                                                            |
+| Verspätete Daten (z. B. Mitternachtswert um 06h) | `newestValueAt`, prüft die Lücke weiter, bis der verspätete Wert eintrifft |
+| Lange Lücke (länger als `Rückblick`)             | `checkedUntil − Ableseintervall − Rückblick`                               |
+| Benutzer hat Zuordnung geändert                  | `requestedFrom` (Werte gelöscht, `checkedUntil`/`newestValueAt` `null`)    |
 
-## Fehler und Nachrichten
+Der Start bei `newestValueAt` erfasst verspätet eintreffende Werte, auch wenn frühere Durchläufe `checkedUntil` bereits weiterbewegt haben. Die Begrenzung des Rückblicks (im Beispiel 1 Tag) verhindert, dass ein wochenlang ausgefallener Zähler in jedem Durchlauf die gesamte Lücke erneut abfragt. Wählen Sie den Rückblick mindestens so groß wie die maximale Verzögerung Ihres Quellsystems (z. B. 7 Tage bei einem wöchentlichen Datenlogger).
 
-Niemand liest die Logs eines Connectors, der in einer Ecke eines Netzwerks läuft. Daher geht alles, was ein Nutzer beheben könnte, an ecorize, mit einer Nachricht, die sagt, was nicht stimmt. ecorize zeigt die Nachricht so, wie sie ist, in der Sprache, in der der Connector sie schreibt, bis sich der Status ändert. Eine Nachricht hat höchstens 2000 Zeichen.
+Fehlen nach `newestValueAt` über mindestens zwei Kadenzen Werte, weist ecorize auf die Lücke hin; liefert die Quelle über zwei Kadenzen ab `requestedFrom` gar keine Werte, zeigt ecorize „Keine Werte aus dem Quellsystem“.
 
-**Das System ist gar nicht erreichbar**: Sagen Sie es im Heartbeat, mit dem Status der Quelle und ihrer Nachricht:
+### Zeitfenster ersetzen: clearWindow und onConflict
+
+Mit `clearWindow` löscht ecorize zuerst vorhandene Werte im Zeitfenster und speichert dann die gesendeten Werte. Anfragen sind idempotent (gefahrlos wiederholbar nach Timeouts) und übernehmen Korrekturen sowie Löschungen im Quellsystem automatisch. Alle gesendeten Werte müssen im Zeitfenster liegen, und die Anfrage muss alle Werte der Quelle für dieses Fenster enthalten:
+
+- **Intervalle**: `"clearWindow": true` entfernt gespeicherte Intervalle mit `startTime >= window.from` und `endTime <= window.to`.
+- **Punkte**: `"clearWindow": { "from": "inclusive", "to": "inclusive" }` entfernt Punkte in `[from, to]`. Verwenden Sie `"exclusive"` an Grenzen, die Ihre Quellabfrage ausschließt. Schließen Sie beim ersten Fenster beide Enden ein, damit ein Wert genau bei `requestedFrom` erfasst wird.
+
+`onConflict` regelt Kollisionen mit Werten außerhalb des von `clearWindow` geleerten Bereichs (überlappende Intervalle oder Punkte mit identischem Zeitstempel):
+
+- `reject` (Standard): liefert `409 CONFLICT` und speichert nichts.
+- `keep`: behält vorhandene Werte und überspringt kollidierende neue Werte.
+- `overwrite`: ersetzt kollidierende vorhandene Werte durch die neuen.
+
+Mit `clearWindow` und gleichbleibenden Intervallgrenzen treten keine Kollisionen auf und `onConflict` kann entfallen. Verwenden Sie `keep` oder `overwrite` ohne `clearWindow` nur, wenn die Quelle ausschließlich inkrementelle Änderungen statt vollständiger Zeitfenster liefert.
+
+### Quellen ohne Historie
+
+Für Quellen ohne historischen Zugriff (Modbus, M-Bus, SPS-Register, MQTT):
+
+- **Zugeordnete Kanäle laufend abfragen und senden.** Senden Sie ein Zeitfenster vom ältesten noch nicht übertragenen Wert bis zum Abfragezeitpunkt. Mit `clearWindow` bleiben Wiederholungen idempotent. Es müssen nur die vom Heartbeat gelieferten Kanäle abgefragt werden (bei Nichterreichbarkeit von ecorize die des letzten erfolgreichen Heartbeats).
+- **Ungesendete Werte samt `revision` puffern.** Ist ecorize nicht erreichbar, puffern Sie gelesene Werte zusammen mit der jeweiligen `revision` der Zuordnung und senden sie bei Wiederverbindung älteste zuerst. Antwortet ecorize mit `"ignored": true`, verwerfen Sie gepufferte Werte für diese veraltete Revision. Entfernen Sie gepufferte Werte erst nach einer `200`-Antwort.
+- **Zählerstände Momentanwerten vorziehen.** Bei fortlaufenden Energieregistern verringert ein fehlgeschlagener Abruf nur die Auflösung, während ein verpasster Momentanwert der Leistung verloren ist.
+
+### Revisionen und ignorierte Anfragen
+
+Ändert ein Benutzer eine Zuordnung (Kanal oder „Neue Daten abrufen ab“), löscht ecorize die gespeicherten Werte, erhöht `revision` und setzt `checkedUntil` sowie `newestValueAt` auf `null` zurück.
+
+Senden Sie bei Werten und Fehlermeldungen immer die `revision` aus dem Heartbeat mit. Wurde die Zuordnung seit dem Heartbeat geändert, antwortet ecorize mit `200`, `"ignored": true` (`ingested: 0, skipped: 0, removed: 0`) und speichert nichts. Beenden Sie den Abruf für diese Zuordnung im laufenden Durchlauf und übernehmen Sie den neuen Stand beim nächsten Heartbeat. Fehlermeldungen mit veralteter Revision werden ebenso ignoriert (`204`).
+
+### Synchronisationsstatus und überfällige Werte
+
+Bei `status: "in_sync"`-Anfragen, die `checkedUntil` erreichen, erfasst ecorize den absichtlichen Versatz (`Anfragezeitpunkt - window.to`) und rechnet ihn bei der Überfälligkeitsprüfung zur Kadenz hinzu. Stellt Ihr Quellsystem Daten mit fester Verzögerung bereit (z. B. 1 Tag), begrenzen Sie `window.to` entsprechend, sodass diese Verzögerung nicht als überfällig gemeldet wird. Anfragen mit `status: "catching_up"` ändern diesen Versatz nicht.
+
+Die Detailseite einer zugeordneten Datenquelle zeigt diese Felder an:
+
+<img src="docs/images/de/data-source.png" alt="Details einer Datenquelle mit Connector-Zuordnung in ecorize" width="600">
+
+1. **Datenherkunft**: `dataOrigin` des Kanals.
+2. **Kadenz**: `cadenceSeconds` des Kanals.
+3. **Neue Daten abrufen ab**: `requestedFrom` der Zuordnung.
+4. **Abgerufen bis**: letztes `window.to` (als `checkedUntil` zurückgegeben).
+5. **Synchronisation**: `status` des letzten Zeitfensters samt Zeitstempel.
+
+## Fehler und HTTP-Statuscodes
+
+Melden Sie Fehler, die Benutzer sehen oder beheben können, an ecorize. Nachrichten werden unverändert angezeigt, bis sich der Status ändert (maximal 2000 Zeichen; keine Passwörter oder API-Schlüssel einschließen).
+
+**Quellsystem nicht erreichbar:** Im `POST /connector/heartbeat` über `source.status` (`error_connection_failed`, `error_auth_failed` oder `error_other`) und `source.message` melden. Melden Sie dann keine einzelnen Zuordnungsfehler, da aufeinanderfolgende Fehler Zuordnungen pausieren.
 
 <!-- request: POST /connector/heartbeat -->
 
@@ -609,9 +517,7 @@ Niemand liest die Logs eines Connectors, der in einer Ecke eines Netzwerks läuf
 }
 ```
 
-Melden Sie dann nicht jede Zuordnung als fehlgeschlagen: Die Zuordnungen sind nicht das Problem, und Fehlschläge pausieren sie (siehe unten). Das Beispiel sendet keine Werte, solange es seine Datenbank nicht öffnen kann.
-
-**Das Inventar kann nicht gelesen werden**, oder ecorize hat es abgelehnt: Melden Sie es statt des Inventars. ecorize behält das letzte Inventar und zeigt die Nachricht beim Connector:
+**Inventarfehler:** Über [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors) melden (`204 No Content`). ecorize behält das letzte Inventar und setzt `refreshInventory` zurück:
 
 <!-- request: POST /connector/inventory/errors -->
 
@@ -622,7 +528,7 @@ Melden Sie dann nicht jede Zuordnung als fehlgeschlagen: Die Zuordnungen sind ni
 }
 ```
 
-**Die Werte einer Zuordnung können nicht gelesen werden**, oder ecorize hat sie abgelehnt: Melden Sie es mit der Revision der Zuordnung. Verwenden Sie `error_not_found`, wenn das System den Kanal nicht (mehr) hat, `error_rejected`, wenn ecorize die Werte abgelehnt hat (400 oder 409), und sonst `error_other`, etwa für den gestörten Kantinenzähler:
+**Zuordnungsfehler:** Über [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) (`204 No Content`) mit der `revision` der Zuordnung melden. Verwenden Sie `error_not_found`, wenn der Kanal nicht mehr existiert, `error_rejected`, wenn ecorize die Werte abgelehnt hat (`400` oder `409`), und sonst `error_other`:
 
 <!-- request: POST /connector/mappings/{id}/errors -->
 
@@ -634,102 +540,133 @@ Melden Sie dann nicht jede Zuordnung als fehlgeschlagen: Die Zuordnungen sind ni
 }
 ```
 
-Beide Fehlermeldungen beantwortet ecorize mit 204 ohne Inhalt.
+**Automatisches Pausieren:** Nach 3 aufeinanderfolgenden Fehlermeldungen einer Zuordnung ohne erfolgreiche Wertübertragung dazwischen pausiert ecorize die Zuordnung und lässt sie im Heartbeat weg, bis ein Benutzer sie erneut startet oder ändert. Eine erfolgreiche Wertübertragung setzt den Zähler zurück. Melden Sie Netzwerk- oder Serverfehler von ecorize niemals als Zuordnungsfehler.
 
-**Nach drei Fehlschlägen einer Zuordnung in Folge pausiert ecorize sie:** Der Heartbeat lässt sie weg, bis ein Nutzer sie in ecorize erneut versucht oder ändert. Ein erfolgreich gesendetes Zeitfenster setzt die Zählung zurück. Importieren Sie also einen Kanal des Kantinenzählers: Nach drei Heartbeats erscheint er als fehlgeschlagen, mit der Nachricht des Zählers.
+<img src="docs/images/de/data-source-failed.png" alt="Details einer Datenquelle mit fehlgeschlagener und pausierter Connector-Zuordnung" width="600">
 
-Wie das Beispiel mit den Antworten von ecorize umgeht:
+1. **Status**: zeigt an, dass der Abruf fehlgeschlagen ist.
+2. **Synchronisation**: gemeldeter `status`, `message`, Kennzeichnung „Angehalten“ (nach 3 Fehlern pausiert) und Schaltfläche zum erneuten Versuch.
 
-| Antwort                 | Was das Beispiel tut                                                                                                                                                 |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400 `INVALID_REQUEST`   | Protokolliert jedes Problem mit seinem Pfad. Für Werte meldet es `error_rejected`, für das Inventar einen Inventarfehler. Dasselbe erneut zu senden, hilft nicht.    |
-| 401 `UNAUTHORIZED`      | Der API-Schlüssel fehlt oder ist falsch. Protokolliert einen Hinweis, `ECORIZE_API_KEY` zu prüfen, und wartet vor dem nächsten Durchlauf.                            |
-| 403 `CONNECTOR_UNKNOWN` | Der API-Schlüssel gehört zu keinem Connector. Protokolliert einen Hinweis und wartet vor dem nächsten Durchlauf.                                                     |
-| 404 `MAPPING_UNKNOWN`   | Ein Nutzer hat die Zuordnung gelöscht. Vergisst sie; der nächste Heartbeat gibt sie nicht mehr aus.                                                                  |
-| 409 `CONFLICT`          | Die Werte kollidieren mit Werten, die die Datenquelle hat. Meldet `error_rejected`.                                                                                  |
-| 429, 5xx, keine Antwort | ecorize kann gerade nicht antworten. Wartet nach jedem fehlgeschlagenen Durchlauf doppelt so lange, bis zu fünf Minuten, und mindestens das `Retry-After` einer 429. |
+### Umgang mit HTTP-Antworten
 
-Lehnt ecorize ein Zeitfenster ab, sendet der Connector nicht stattdessen ein späteres, da das die abgelehnten Werte überspränge: Die Zuordnung bleibt, wo sie war, und der Nutzer sieht, warum.
+| Status                   | Verhalten                                                                                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `INVALID_REQUEST`    | Alle `issues` mit Pfad protokollieren. Bei Werten `error_rejected`, beim Inventar einen Inventarfehler melden. Nicht unverändert erneut senden. |
+| 401 `UNAUTHORIZED`       | API-Schlüssel fehlt oder ungültig. Protokollieren und bis zum nächsten Durchlauf warten.                                                        |
+| 403 `CONNECTOR_UNKNOWN`  | API-Schlüssel gehört zu keinem Connector (z. B. gelöschter Connector). Protokollieren und bis zum nächsten Durchlauf warten.                    |
+| 404 `MAPPING_UNKNOWN`    | Zuordnung wurde gelöscht. Verwerfen; der nächste Heartbeat enthält sie nicht mehr.                                                              |
+| 409 `CONFLICT`           | Werte kollidieren mit vorhandenen Daten. `error_rejected` melden.                                                                               |
+| 5xx (einzelne Zuordnung) | Protokollieren und die Zuordnung im nächsten Durchlauf erneut senden. Keinen Zuordnungsfehler melden.                                           |
+| 429 oder Netzwerkfehler  | Laufenden Durchlauf abbrechen und exponentiell warten (bis zu 5 Minuten), bei 429 `Retry-After` beachten.                                       |
 
-## Mit dem Probelauf prüfen
+Wird ein Zeitfenster abgelehnt (`400`/`409`), überspringen Sie es nicht durch spätere Fenster; stoppen Sie die Synchronisation dieser Zuordnung, damit keine Werte unbemerkt verloren gehen.
 
-ecorize prüft jede Anfrage vollständig. Eine Anfrage mit Problemen ändert nichts und wird mit 400 und jedem Problem beantwortet, jeweils mit der Stelle, an der es ist:
+## Beispiel-Connector
 
-<!-- response: PUT /connector/inventory 400 -->
+Dieses Repository enthält einen Beispiel-Connector in TypeScript ohne Laufzeitabhängigkeiten (läuft direkt mit Node 24.11+). Er liest eine simulierte SQLite-Zählerdatenbank (`Werk Nord`) über `node:sqlite` und `fetch`.
 
-```json
-{
-  "code": "INVALID_REQUEST",
-  "message": "The request is invalid.",
-  "issues": [
-    { "path": ["groups", 2, "parentId"], "message": "No group has this id." },
-    {
-      "path": ["devices", 5, "attributes", "ratedCurrent"],
-      "message": "The value must be a number, or null."
-    }
-  ]
-}
-```
+### Schnellstart
 
-Während Sie Ihren Connector bauen, lassen Sie ecorize Ihr Inventar prüfen, ohne es zu speichern: `PUT /api/v1/connector/inventory?dryRun=true` prüft es genau wie eine echte Übertragung und ändert nichts in ecorize. `node --run check-inventory` tut das mit dem Inventar der Zählerdatenbank:
-
-```
-$ node --run check-inventory
-ecorize accepts the inventory: 7 groups, 12 devices, 21 channels. Nothing was stored.
-```
-
-Seine Antwort ist dieselbe wie bei einer echten Übertragung, mit `"stored": false`.
-
-Was ecorize unter anderem prüft: IDs sind eindeutig und verweisen auf Gruppen und Geräte, die es gibt, Gruppen liegen nicht in sich selbst, Schlüssel von Arten und Attributen sind ein Buchstabe, gefolgt von Buchstaben, Ziffern oder Unterstrichen, jede verwendete Art und jedes verwendete Attribut ist im Schema deklariert und seine Werte passen zu seinem Typ, jeder Kanal hat eine Datenherkunft. Für Werte: Das Zeitfenster endet nicht, bevor es beginnt, Zeiten sind in UTC, Intervalle enden nach ihrem Beginn und überlappen sich nicht, und mit `clearWindow` liegen die Werte im Zeitfenster.
-
-## API-Referenz
-
-Die Referenz des Connector-Protokolls, mit jedem Feld und jeder Antwort, finden Sie unter [https://api.ecorize.com/api/v1/docs](https://api.ecorize.com/api/v1/docs), ihr OpenAPI-Dokument unter [https://api.ecorize.com/api/v1/openapi.json](https://api.ecorize.com/api/v1/openapi.json). Wenn Sie möchten, erzeugen Sie aus dem OpenAPI-Dokument einen Client für Ihre Programmiersprache, mit einem Generator wie OpenAPI Generator. Das Beispiel tut das nicht, um die Anfragen unverstellt zu zeigen.
-
-Version 1 des Protokolls ändert sich nur so, dass Connectoren weiter funktionieren: Antworten können neue Felder bekommen und Anfragen neue optionale.
-
-## Den eigenen Connector bauen: eine Checkliste
-
-Gehen Sie von diesem Beispiel aus und ersetzen Sie, was die Zählerdatenbank liest, durch das, was Ihr System liest.
-
-**Ersetzen:**
-
-- [`src/meter-database.ts`](src/meter-database.ts): mit Ihrem System verbinden und dem Heartbeat sagen, ob das geklappt hat (`ok`, oder `error_connection_failed`, `error_auth_failed`, `error_other` mit einer Nachricht), mit Name und Version Ihres Systems.
-- [`readInventory`](src/inventory.ts): Ihre Gruppen, Geräte und Kanäle und das Schema ihrer Arten und Attribute.
-- Das Nachschlagen des Kanals in [`syncMapping`](src/values.ts) und [`readValues`](src/values.ts): die Werte eines Kanals in einem Zeitfenster lesen, genau die, die `clearWindow` entfernt.
-- `name` und `version` in [`package.json`](package.json), die der Heartbeat als Software Ihres Connectors meldet.
-- Den Simulator, den Sie nicht brauchen.
-
-**Behalten:** die Schleife in [`connector.ts`](src/connector.ts), [`ecorize.ts`](src/ecorize.ts), [`heartbeat.ts`](src/heartbeat.ts), [`errors.ts`](src/errors.ts), und in [`values.ts`](src/values.ts) die Fensterregel, die Zeitfenster von 31 Tagen, `clearWindow` und die Status.
-
-**Prüfen:**
-
-- [ ] Die IDs von Geräten und Kanälen sind die eigenen Schlüssel Ihres Systems und ändern sich nie.
-- [ ] Jeder Kanal hat eine `dataOrigin`, und ein `temporalType` und `cadenceSeconds`, wenn Ihr System sie festlegt.
-- [ ] Die Werte eines Zeitfensters sind genau die Werte, die Ihr System darin hat, sodass `clearWindow` das Zeitfenster ersetzt.
-- [ ] Zeiten werden in UTC gesendet, etwa `2026-06-09T12:00:00Z`. Rechnen Sie lokale Zeiten Ihres Systems mit ihrer Zeitzone um, und beachten Sie die Umstellung auf und von der Sommerzeit.
-- [ ] Ein verspäteter Wert wird trotzdem gesendet: Prüfen Sie, wie spät Ihr System sein kann, und stellen Sie den Rückblick passend ein.
-- [ ] Alles, was ein Nutzer beheben könnte, wird an ecorize gemeldet, mit einer Nachricht, die sagt, was nicht stimmt. Nachrichten enthalten nie Passwörter oder den API-Schlüssel.
-- [ ] Der Heartbeat geht pünktlich raus, auch während der Connector eine lange Historie aufholt.
-- [ ] `node --run check-inventory`, oder Ihr eigener Probelauf, wird von ecorize akzeptiert.
-- [ ] Der Connector läuft als Dienst, der mit dem Rechner startet und nach einem Absturz neu startet, etwa als systemd-Dienst, Windows-Dienst oder Docker-Container mit `--restart unless-stopped`.
-- [ ] Der Rechner erreicht `https://api.ecorize.com` über HTTPS. Braucht Ihr Netzwerk einen Proxy, verwendet Node 24 die Variable `HTTPS_PROXY`, wenn `NODE_USE_ENV_PROXY=1` gesetzt ist.
-- [ ] Der API-Schlüssel wird wie ein Passwort behandelt: in einer Einstellungsdatei, die nur der Dienst lesen kann, nie im Code.
-
-## Prüfungen
+Benötigt Node 24.11+ und den API-Schlüssel eines Connectors aus ecorize (**Einstellungen → Connectoren**).
 
 ```sh
-pnpm install          # Nur die Werkzeuge für die Prüfungen: TypeScript, oxlint, oxfmt, Vitest.
+cp .env.example .env
+# ECORIZE_API_KEY in .env setzen (ECORIZE_URL ist bereits https://api.ecorize.com).
+
+node --run simulate          # Terminal 1: legt meters.db an und erzeugt laufend Daten
+node --run check-inventory   # Optional: Inventar per Probelauf prüfen
+node --run start             # Terminal 2: startet den Connector
+```
+
+Der Simulator erzeugt zunächst die Historie ab dem 1. Januar des Vorjahres und schreibt anschließend neue Werte in Echtzeit. Beim Start sendet der Connector einen Heartbeat und überträgt das Inventar:
+
+```
+2026-06-09T12:00:30.112Z info Connector starting ecorize=https://api.ecorize.com database=./meters.db heartbeatIntervalSeconds=60
+2026-06-09T12:00:30.410Z info Heartbeat sent source=ok mappings=0 refreshInventory=true
+2026-06-09T12:00:30.655Z info Inventory pushed groups=7 devices=12 channels=21
+```
+
+Importieren Sie Kanäle in ecorize, um das Nachladen und den laufenden Abgleich zu beobachten. Der Import eines Kanals des Kantinenzählers (`Kantine`) zeigt eine fehlschlagende Zuordnung, die nach 3 Fehlversuchen pausiert.
+
+`.env`-Konfiguration des Beispiel-Connectors (gelesen über Nodes `--env-file-if-exists=.env`):
+
+| Variable                     | Standard      | Beschreibung                                                       |
+| ---------------------------- | ------------- | ------------------------------------------------------------------ |
+| `ECORIZE_URL`                |               | ecorize-API-Host ohne `/api/v1` (z. B. `https://api.ecorize.com`). |
+| `ECORIZE_API_KEY`            |               | API-Schlüssel des Connectors.                                      |
+| `DATABASE_PATH`              | `./meters.db` | Pfad zur SQLite-Datenbank für Simulator und Connector.             |
+| `HEARTBEAT_INTERVAL_SECONDS` | `60`          | Heartbeat-Intervall in Sekunden.                                   |
+
+Hinter einem HTTPS-Proxy setzen Sie `HTTPS_PROXY` und `NODE_USE_ENV_PROXY=1`. Die Skripte übergeben `--disable-warning=ExperimentalWarning`, um den `node:sqlite`-Hinweis von Node 24 zu unterdrücken.
+
+### Code-Aufbau
+
+1. [`src/main.ts`](src/main.ts): Konfiguration laden, Start und Signalbehandlung.
+2. [`src/connector.ts`](src/connector.ts): Hauptschleife (Heartbeat → Inventar → Werte) und Backoff.
+3. [`src/ecorize.ts`](src/ecorize.ts): `fetch`-Wrapper mit Bearer-Authentifizierung und Fehlerauswertung.
+4. [`src/meter-database.ts`](src/meter-database.ts): schreibgeschützte SQLite-Verbindung und Erreichbarkeitsprüfung.
+5. [`src/heartbeat.ts`](src/heartbeat.ts): Heartbeat-Anfrage.
+6. [`src/inventory.ts`](src/inventory.ts): Inventar-Aufbau aus den SQLite-Tabellen.
+7. [`src/values.ts`](src/values.ts): Fensterregel (`windowStart`), `clearWindow`, `LATE_VALUES_MS` und Wert-Serialisierung.
+8. [`src/errors.ts`](src/errors.ts): Melden von Inventar- und Zuordnungsfehlern.
+
+Hilfsdateien: [`src/check-inventory.ts`](src/check-inventory.ts) (Probelauf-CLI) und [`src/simulator`](src/simulator) (deterministischer Datengenerator).
+
+### Simulierte Datenbank
+
+`meters.db` speichert UTC-Unix-Zeitstempel in Sekunden (`datetime(time, 'unixepoch')`).
+
+| Tabelle     | Wichtige Spalten                                                                                                                                                                                                              |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locations` | `id`, `parent_id`, `name`, `kind` (`site`, `building`, `distribution_board` oder `NULL`)                                                                                                                                      |
+| `meters`    | `id`, `location_id`, `name`, `medium`, `manufacturer`, `serial_number`, `ct_ratio`, `rated_current`, `calibrated`, `calibration_due`, `installed_at`, `reading_interval` (s), `status` (`online`/`offline`), `status_message` |
+| `registers` | `meter_id`, `id`, `name`, `unit`, `kind` (`cumulative` → Punkt, `per_period` → Intervall, `average` → weggelassen), `origin` (`dataOrigin`), `obis_code`                                                                      |
+| `readings`  | `meter_id`, `register_id`, `time`, `value`                                                                                                                                                                                    |
+| `intervals` | `meter_id`, `register_id`, `start_time`, `end_time`, `value`                                                                                                                                                                  |
+
+```
+Werk Nord (Standort)
+├── Gaszähler Heizung                     7-0:3.0.0 Volumen (täglich); WAERMEMENGE Energie/Tag (berechnet)
+├── Außenbeleuchtung Hof (virtueller Zähler) SCHAETZWERT Energie/15 Min (geschätzt)
+├── Niederspannungshauptverteilung NSHV (Unterverteilung)
+│   └── Hauptzähler Einspeisung           1.8.0 Zählerstände, 1.29.0 Verbrauch, 1.4.0 Leistung, 13.7.0 Leistungsfaktor
+├── Halle 1 (Gebäude)
+│   ├── BDE-Terminal Halle 1              GUT Gutteile/15 Min
+│   ├── Unterverteilung UV 1.2 (Unterverteilung)
+│   │   └── Halle 1 Fertigung             1.8.0, 1.29.0
+│   └── Druckluftzentrale (ohne Art)
+│       ├── Druckluftstation Kompressoren 1.8.0, 1.29.0
+│       └── Druckluft Netzeinspeisung     V Volumen, Q Volumenstrom
+├── Halle 2 (Gebäude)
+│   └── Halle 2 Montage                   1.8.0, 1.29.0
+└── Verwaltungsgebäude (Gebäude)
+    ├── Verwaltungsgebäude                1.8.0, 1.29.0
+    ├── Kantine (Funkmodul gestört)       1.8.0, offline
+    └── Wetterstation Dach                TA Außentemperatur (stündlich)
+Messkoffer 2 – Absauganlage Halle 2       1.4.0 Leistung (mobiler Logger, ohne Gruppe)
+```
+
+### Beispiel anpassen
+
+Für einen eigenen Connector in TypeScript/JavaScript auf Basis dieses Repositories:
+
+- **Ersetzen:** [`src/meter-database.ts`](src/meter-database.ts) (Verbindung/Status), [`readInventory`](src/inventory.ts), Kanalabfrage und [`readValues`](src/values.ts), `name`/`version` in [`package.json`](package.json) sowie `src/simulator` entfernen.
+- **Behalten:** [`src/connector.ts`](src/connector.ts), [`src/ecorize.ts`](src/ecorize.ts), [`src/heartbeat.ts`](src/heartbeat.ts), [`src/errors.ts`](src/errors.ts) und die Zeitfenster-, `clearWindow`- und Statuslogik in [`src/values.ts`](src/values.ts).
+
+### Prüfungen
+
+Benötigt [pnpm](https://pnpm.io):
+
+```sh
+pnpm install
 node --run typecheck
 node --run lint
 node --run format:check
 node --run test
 ```
 
-## Mitwirken
+## Mitwirken und Lizenz
 
-Issues und Pull Requests sind willkommen. Dieses Repository wird aus dem eigenen Repository von ecorize veröffentlicht, in dem der Beispiel-Connector zusammen mit ecorize und dessen Tests entwickelt wird: Wir übernehmen einen Pull Request dort, und er erscheint hier mit der nächsten Aktualisierung, mit Ihnen als Co-Autor.
+Issues und Pull Requests sind willkommen. Dieses Repository wird aus dem Haupt-Repository von ecorize veröffentlicht; übernommene PRs werden dort eingepflegt und mit Co-Autorschaft hierher synchronisiert.
 
-## Lizenz
-
-[Apache License 2.0](LICENSE). Siehe [`NOTICE`](NOTICE). Sie dürfen den Code des Beispiel-Connectors nutzen, um Ihren eigenen Connector zu bauen, auch einen, den Sie nicht veröffentlichen.
+Lizenziert unter der [Apache License 2.0](LICENSE) (siehe [`NOTICE`](NOTICE)). Der Code darf auch für interne oder nicht veröffentlichte Connectoren genutzt werden.

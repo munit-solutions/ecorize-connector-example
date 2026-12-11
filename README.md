@@ -1,188 +1,99 @@
-# ecorize example connector
+# ecorize connector protocol
 
 [Deutsche Version](README.de.md)
 
-A connector reads a system in your network, like a meter database, and sends what it reads to ecorize. This one reads the meter database of a fictional metalworking plant, which a simulator creates and keeps filling. It is a complete, working connector, written to be read: use it as the guide for building your own connector on ecorize's connector protocol.
+A connector reads measurement data from a source system in your network (meter database, BMS, PLC, API) and pushes it to ecorize over outbound HTTPS. No inbound ports or VPN are required.
 
-It uses nothing but `fetch` and SQL. Every request to ecorize is in plain sight, so you can do the same in any language. It has no dependencies at runtime: Node runs its TypeScript files as they are.
+The protocol consists of five HTTPS/JSON endpoints, so you can implement a connector in any language or runtime. This repository documents the protocol and includes a dependency-free [TypeScript example connector](#example-connector).
+
+- **Base URL:** `https://api.ecorize.com/api/v1`
+- **API reference:** [Swagger UI](https://api.ecorize.com/api/v1/docs) · [OpenAPI 3.1](https://api.ecorize.com/api/v1/openapi.json)
 
 ## Contents
 
-- [What a connector is](#what-a-connector-is)
-- [The protocol at a glance](#the-protocol-at-a-glance)
-- [Run it against ecorize in 5 minutes](#run-it-against-ecorize-in-5-minutes)
-- [Reading the code](#reading-the-code)
-- [The meter database](#the-meter-database)
-- [The heartbeat](#the-heartbeat)
-- [From the database to the inventory](#from-the-database-to-the-inventory)
-- [Ids](#ids)
-- [Temporal types](#temporal-types)
-- [Cadence and data origin](#cadence-and-data-origin)
-- [Windows and the window rule](#windows-and-the-window-rule)
-- [Late values and gaps](#late-values-and-gaps)
-- [Replacing a window: clearWindow and onConflict](#replacing-a-window-clearwindow-and-onconflict)
-- [Revisions and ignored](#revisions-and-ignored)
-- [Statuses](#statuses)
-- [Errors and messages](#errors-and-messages)
-- [Validating with the dry run](#validating-with-the-dry-run)
-- [API reference](#api-reference)
-- [Building your own connector: a checklist](#building-your-own-connector-a-checklist)
-- [Checks](#checks)
-- [Contributing](#contributing)
-- [License](#license)
+- [Terminology](#terminology)
+- [Protocol overview](#protocol-overview)
+- [Authentication and setup](#authentication-and-setup)
+- [Heartbeat](#heartbeat)
+- [Inventory](#inventory)
+- [Pushing values](#pushing-values)
+- [Errors and HTTP status codes](#errors-and-http-status-codes)
+- [Example connector](#example-connector)
+- [Contributing and license](#contributing-and-license)
 
-## What a connector is
+## Terminology
 
-A connector is a small program that runs in your network, next to the system it reads: a meter database, a building management system, a data logger. It sends what that system offers to ecorize, the energy management software.
+- **Inventory**: everything the source system offers, as **groups** (such as sites and buildings), **devices** (such as meters) and **channels** (the series of values a device offers, such as the readings of its energy register). The connector pushes it, and users pick channels from it in ecorize.
+- **Data source**: where ecorize stores values. When a user imports a channel, ecorize creates a data source with a **connector mapping**, which the connector fills with the channel's values from the time the user chose ("Fetch new data from").
+- **Heartbeat**: the request the connector sends at a regular interval. It tells ecorize that the connector runs and whether it reaches its source system, and its response tells the connector what to do.
 
-- **You create it in ecorize first.** In ecorize, open Settings → Connectors and create a connector. ecorize shows the connector's API key once: copy it. The connector sends it with every request, and it is all the connector needs to identify itself.
-- **It runs on your premises, and only sends.** The connector calls ecorize over HTTPS, and ecorize never calls the connector. It needs no open port, no VPN and no firewall rule for incoming connections, only outbound HTTPS to ecorize.
-- **It only knows its connectivity.** The connector knows where ecorize is, its API key, and how to reach its system. Everything else, like which channels to import and from when, users choose in ecorize. The connector learns it from the heartbeat.
-
-The words used below:
-
-- **Inventory**: everything the system offers, as **groups** (like sites and buildings), **devices** (like meters) and **channels** (the series of values a device offers, like the readings of its energy register). The connector pushes it, and users pick channels from it in ecorize.
-- **Data source**: where ecorize stores values. When a user imports a channel, ecorize creates a data source with a **connector mapping**, which the connector fills with the channel's values from the time the user chose on ("Fetch new data from" in ecorize).
-- **Heartbeat**: the request the connector sends every minute or so. It tells ecorize the connector is alive and whether it reaches its system, and its answer tells the connector what to do.
-
-## The protocol at a glance
+## Protocol overview
 
 ```mermaid
 sequenceDiagram
-    participant D as Meter database
+    participant S as Source system
     participant C as Connector
     participant E as ecorize
 
     loop Every heartbeat interval
-        C->>D: Open the database
+        C->>S: Check connectivity
         C->>E: POST /connector/heartbeat<br/>software, heartbeatIntervalSeconds, source
         E-->>C: mappings, refreshInventory
-        opt Just started, or refreshInventory is true
-            C->>D: Read locations, meters, registers
+        opt Startup or refreshInventory is true
+            C->>S: Read groups, devices, channels
             C->>E: PUT /connector/inventory
         end
-        loop For each mapping, window by window
-            C->>D: Read the values in the window
+        loop Each mapping, window by window
+            C->>S: Read values in window
             C->>E: POST /connector/mappings/{id}/values<br/>revision, window, values, clearWindow, status
         end
     end
-    Note over C,E: What fails is reported: POST /connector/inventory/errors<br/>or POST /connector/mappings/{id}/errors
+    Note over C,E: Report failures via POST /connector/inventory/errors<br/>or POST /connector/mappings/{id}/errors
 ```
 
-| Request                                       | When                                                                                        |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `POST /api/v1/connector/heartbeat`            | When the connector starts, and then every heartbeat interval.                               |
-| `PUT /api/v1/connector/inventory`             | When the connector starts, and when the heartbeat answers `refreshInventory: true`.         |
-| `POST /api/v1/connector/inventory/errors`     | Instead of the inventory, when it can't be read or ecorize refused it.                      |
-| `POST /api/v1/connector/mappings/{id}/values` | For each mapping the heartbeat hands out, one window of values at a time.                   |
-| `POST /api/v1/connector/mappings/{id}/errors` | Instead of the values, when the values of a mapping can't be read, or ecorize refused them. |
+| Endpoint                                                                                                                     | Purpose                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat)                       | Report connector health and fetch active mappings; sent on each cycle |
+| [`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory)                         | Push full inventory on startup and when `refreshInventory` is `true`  |
+| [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors)         | Report inventory read or rejection errors instead of pushing          |
+| [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values) | Push one time window of values for a mapping                          |
+| [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) | Report mapping read or rejection errors instead of pushing values     |
 
-Every request carries the API key as a bearer token: `Authorization: Bearer <API key>`. Times are ISO 8601 timestamps in UTC, like `2026-06-09T12:00:00Z` or `2026-06-09T12:00:00.000Z`.
+Key rules:
 
-## Run it against ecorize in 5 minutes
+- **Stateless by default.** ecorize stores sync progress (`checkedUntil`, `newestValueAt`, `revision`) and returns it on every heartbeat. Only sources without historical queries need local buffering; see [Sources without history](#sources-without-history).
+- **Timestamps must be UTC with a trailing `Z`** (e.g., `2026-06-09T12:00:00Z` or `2026-06-09T12:00:00.000Z`). Offsets — including `+00:00` — are rejected everywhere except in inventory `datetime` attributes. Watch default formatters (Python `isoformat()`, .NET `DateTimeOffset` `"O"`, PowerShell `Get-Date -Format o`) and handle daylight saving transitions when converting local source timestamps.
+- **No overlapping cycles, on-time heartbeats.** Skip a tick if the previous cycle is still running to avoid pushing duplicate windows concurrently. During long backfills, cap windows per cycle so the next heartbeat goes out on schedule.
+- **Backwards compatibility.** Protocol v1 only makes additive changes (new response fields, new optional request fields). Ignore unknown fields in responses.
 
-You need Node 24.11 or newer, and a connector in ecorize with its API key (Settings → Connectors → create a connector).
+## Authentication and setup
+
+1. In ecorize, go to **Settings → Connectors** and create a connector.
+2. Select **Your own connector** and copy the API base URL and API key. The key is shown only once.
+
+<img src="docs/images/en/setup-dialog.png" alt="Connector setup dialog in ecorize with Your own connector selected" width="480">
+
+Send the API key as a bearer token on every request:
+
+- `Authorization: Bearer <API key>`
+- `Content-Type: application/json`
+
+The key identifies the connector, so endpoints do not take a connector ID.
+
+To verify connectivity with `curl`:
 
 ```sh
-cp .env.example .env
-# In .env, set ECORIZE_API_KEY to the API key of the connector.
-# ECORIZE_URL is already https://api.ecorize.com.
-
-node --run simulate          # In one terminal: creates meters.db and keeps adding values.
-node --run check-inventory   # Optional: lets ecorize check the inventory, without storing it.
-node --run start             # In another terminal: the connector.
+curl -sS -X POST https://api.ecorize.com/api/v1/connector/heartbeat \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"software":{"name":"my-connector","version":"0.1.0"},"heartbeatIntervalSeconds":60,"source":{"status":"ok"}}'
 ```
 
-The simulator first writes the history from January 1 of the previous year up to now, which takes a few seconds, and then adds every new value once its time has passed. The connector sends a heartbeat every 60 seconds, and pushes the inventory once it starts:
+You can also test requests directly in the [API reference](https://api.ecorize.com/api/v1/docs) via **Authorize** and **Try it out**.
 
-```
-2026-06-09T12:00:30.112Z info Connector starting ecorize=https://api.ecorize.com database=./meters.db heartbeatIntervalSeconds=60
-2026-06-09T12:00:30.410Z info Heartbeat sent source=ok mappings=0 refreshInventory=true
-2026-06-09T12:00:30.655Z info Inventory pushed groups=7 devices=12 channels=21
-```
+## Heartbeat
 
-In ecorize, the connector now shows as online, with the meters of the plant. Import some of its channels into data sources, and choose from when. Within the next minute, the connector starts sending their values, and catches up on the history in windows of 31 days.
-
-| Variable                     | Default       |                                                          |
-| ---------------------------- | ------------- | -------------------------------------------------------- |
-| `ECORIZE_URL`                |               | Where ecorize's API is: `https://api.ecorize.com`.       |
-| `ECORIZE_API_KEY`            |               | The API key of the connector.                            |
-| `DATABASE_PATH`              | `./meters.db` | The meter database, for the simulator and the connector. |
-| `HEARTBEAT_INTERVAL_SECONDS` | `60`          | How often the connector sends a heartbeat.               |
-
-The scripts run Node with `--disable-warning=ExperimentalWarning`, as Node 24 still calls `node:sqlite` experimental and would warn about it on every start, and with `--env-file-if-exists=.env`, which reads the variables from `.env`.
-
-## Reading the code
-
-Read the connector in this order:
-
-1. [`src/main.ts`](src/main.ts): reads the settings, runs the connector, and stops it on Ctrl+C.
-2. [`src/connector.ts`](src/connector.ts): the loop. Every heartbeat interval, it runs a cycle: heartbeat, inventory, values. After failures, it waits longer each time.
-3. [`src/ecorize.ts`](src/ecorize.ts): the only place that talks to ecorize, a plain `fetch` with the API key.
-4. [`src/meter-database.ts`](src/meter-database.ts): opens the meter database, read-only, and tells the heartbeat whether that worked.
-5. [`src/heartbeat.ts`](src/heartbeat.ts): step 1, the heartbeat.
-6. [`src/inventory.ts`](src/inventory.ts): step 2, the inventory.
-7. [`src/values.ts`](src/values.ts): step 3, the values: the window rule, `clearWindow`, statuses, points and intervals.
-8. [`src/errors.ts`](src/errors.ts): step 4, telling ecorize what went wrong.
-
-Not part of the connector:
-
-- [`src/check-inventory.ts`](src/check-inventory.ts): the dry run of the inventory.
-- [`src/simulator`](src/simulator): plays your meter system. It creates the meter database and keeps adding values. Every value is a function of its time, so the same time always gets the same value.
-
-## The meter database
-
-The meter database is a SQLite file, `meters.db`. Open it with any SQLite tool to look around. Times are Unix times in seconds, in UTC: `datetime(time, 'unixepoch')` shows them as dates.
-
-| Table       | Columns                                                                                                                                                                                                                                                   |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locations` | `id`, `parent_id`, `name`, `kind`: `site`, `building`, `distribution_board` or none                                                                                                                                                                       |
-| `meters`    | `id` (the meter number), `location_id`, `name`, `medium`, `manufacturer`, `serial_number`, `ct_ratio`, `rated_current`, `calibrated`, `calibration_due`, `installed_at`, `reading_interval` (seconds), `status` (`online` or `offline`), `status_message` |
-| `registers` | `meter_id`, `id` (the OBIS code, or the register's own code), `name`, `unit`, `kind`, `origin`, `obis_code`                                                                                                                                               |
-| `readings`  | `meter_id`, `register_id`, `time`, `value`: the readings of `cumulative` registers                                                                                                                                                                        |
-| `intervals` | `meter_id`, `register_id`, `start_time`, `end_time`, `value`: the values of `per_period` and `average` registers                                                                                                                                          |
-
-A register's `kind` says what its values are: `cumulative` registers have readings that only go up, `per_period` registers have what each period used or made, and `average` registers have the average of each period. Its `origin` says how they came about: `measured` by the meter, `estimated`, or `calculated` from other values.
-
-The plant, Werk Nord, has two production halls working two shifts on weekdays, a compressed-air station, an office building with a canteen, and gas heating:
-
-```
-Werk Nord (site)
-├── Gaszähler Heizung                     7-0:3.0.0 volume, read daily; WAERMEMENGE energy per day, calculated
-├── Außenbeleuchtung Hof (virtual meter)  SCHAETZWERT energy per 15 minutes, estimated
-├── Niederspannungshauptverteilung NSHV (distribution board)
-│   └── Hauptzähler Einspeisung           1.8.0 readings, 1.29.0 consumption, 1.4.0 power, 13.7.0 power factor
-├── Halle 1 (building)
-│   ├── BDE-Terminal Halle 1              GUT good parts per 15 minutes
-│   ├── Unterverteilung UV 1.2 (distribution board)
-│   │   └── Halle 1 Fertigung             1.8.0, 1.29.0
-│   └── Druckluftzentrale (no kind)
-│       ├── Druckluftstation Kompressoren 1.8.0, 1.29.0
-│       └── Druckluft Netzeinspeisung     V volume, Q flow
-├── Halle 2 (building)
-│   └── Halle 2 Montage                   1.8.0, 1.29.0
-└── Verwaltungsgebäude (building)
-    ├── Verwaltungsgebäude                1.8.0, 1.29.0
-    ├── Kantine (Funkmodul gestört)       1.8.0, offline
-    └── Wetterstation Dach                TA outdoor temperature, hourly
-Messkoffer 2 – Absauganlage Halle 2       1.4.0 power (a portable logger, no location)
-```
-
-The data tells a story, so ecorize's analyses show something:
-
-- The halls follow production: two shifts on weekdays, some Saturday shifts, a low base load at weekends, and a break between Christmas and New Year. Hall 1 uses electricity in line with the good parts that the BDE terminal counts.
-- The compressed-air station keeps using almost half of its weekday electricity at weekends: the network leaks.
-- The office uses electricity during office hours, and more for cooling on hot afternoons.
-- The heating gas follows the outdoor temperature of the weather station: the colder the day, the more gas. The meter system calculates its energy from the volume, with the gas's calorific value.
-- The outdoor lighting of the yard has no meter of its own: the meter system estimates what it uses from its connected load, 9 kW while it's dark.
-- The main meter measures everything behind it, plus the canteen, the outdoor lighting and what else has no meter of its own.
-- The readings of a meter are exactly the sum of its consumption, and only go up.
-
-The canteen meter is deliberately faulty: its radio module doesn't answer, so the database has no values of it. Import one of its channels to see how ecorize shows a failing mapping.
-
-## The heartbeat
-
-Each cycle starts with the heartbeat ([`sendHeartbeat`](src/heartbeat.ts)). It names the connector's software and version, how often it sends a heartbeat, and whether it reaches its source system:
+Start every cycle with [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat):
 
 <!-- request: POST /connector/heartbeat -->
 
@@ -198,11 +109,11 @@ Each cycle starts with the heartbeat ([`sendHeartbeat`](src/heartbeat.ts)). It n
 }
 ```
 
-- `software.name` stays the same across the versions of your connector, and `version` tells them apart. ecorize shows both with the connector.
-- `heartbeatIntervalSeconds` tells ecorize when to expect the next heartbeat. After three missed heartbeats, ecorize shows the connector as offline.
-- `source` tells whether the connector reaches its system, with the system's name and version when the connector knows them. See [errors and messages](#errors-and-messages) for when it doesn't.
+- `software.name` identifies your connector software across releases; `software.version` identifies the release.
+- `heartbeatIntervalSeconds` is the expected interval between heartbeats. ecorize marks the connector offline after 20 consecutive missed heartbeats.
+- `source` reports whether the connector can reach its source system, with optional `name` and `version`. For unreachable sources, see [Errors and HTTP status codes](#errors-and-http-status-codes).
 
-ecorize answers with the mappings to send values for, and whether it wants the inventory:
+Response:
 
 <!-- response: POST /connector/heartbeat -->
 
@@ -226,13 +137,20 @@ ecorize answers with the mappings to send values for, and whether it wants the i
 }
 ```
 
-A mapping is a channel a user imported: `deviceId` and `channelId` are the ids from your inventory. `requestedFrom` is the time the user wants the values from, `checkedUntil` is how far the connector has looked so far, and `newestValueAt` is the end of the newest value it sent: [the window rule](#windows-and-the-window-rule) uses all three. `temporalType` and `revision` are explained below.
+Each entry in `mappings` is a channel imported into an ecorize data source. `deviceId` and `channelId` are the IDs from your inventory; `requestedFrom`, `checkedUntil`, and `newestValueAt` drive the [window calculation](#window-calculation-and-late-values).
 
-Read only the fields you need: later versions of ecorize may add fields to an answer, and your connector should ignore them.
+In **Settings → Connectors**, ecorize displays the reported heartbeat and inventory status:
 
-## From the database to the inventory
+![Connector row in ecorize showing online status, software, source system, and inventory timestamp](docs/images/en/connector-online.png)
 
-[`readInventory`](src/inventory.ts) turns the tables into the inventory: locations into groups, meters into devices and registers into channels. The inventory is flat lists that refer to each other by id. Here is a part of the example's inventory, with some of its attributes. It is a complete inventory by itself: every id it refers to is in it.
+1. **Last online**: time of the last heartbeat.
+2. **Software**: `software.name` and `software.version`.
+3. **Source system**: `source.status` with `source.name`, `source.version`, or the reported error message.
+4. **Inventory refreshed**: time of the last inventory push.
+
+## Inventory
+
+[`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory) replaces the connector's entire inventory with a snapshot of all available groups, devices, and channels:
 
 <!-- request: PUT /connector/inventory -->
 
@@ -259,24 +177,9 @@ Read only the fields you need: later versions of ecorize may add fields to an an
         "unit": "A"
       },
       {
-        "key": "calibrated",
-        "label": { "en": "Calibrated", "de": "Geeicht" },
-        "type": "boolean"
-      },
-      {
-        "key": "calibrationDue",
-        "label": { "en": "Calibration due", "de": "Eichfrist bis" },
-        "type": "date"
-      },
-      {
         "key": "installedAt",
         "label": { "en": "Installed", "de": "Eingebaut" },
         "type": "datetime"
-      },
-      {
-        "key": "readingInterval",
-        "label": { "en": "Reading interval", "de": "Ableseintervall" },
-        "type": "duration"
       }
     ],
     "channelAttributes": [
@@ -289,8 +192,6 @@ Read only the fields you need: later versions of ecorize may add fields to an an
   },
   "groups": [
     { "id": "WN", "parentId": null, "kind": "site", "name": "Werk Nord" },
-    { "id": "WN-H1", "parentId": "WN", "kind": "building", "name": "Halle 1" },
-    { "id": "WN-H1-DLZ", "parentId": "WN-H1", "name": "Druckluftzentrale" },
     {
       "id": "WN-NSHV",
       "parentId": "WN",
@@ -306,23 +207,7 @@ Read only the fields you need: later versions of ecorize may add fields to an an
       "attributes": {
         "serialNumber": "71234561",
         "ratedCurrent": 5,
-        "calibrated": true,
-        "calibrationDue": "2029-12-31",
-        "installedAt": "2019-11-26T08:15:00+01:00",
-        "readingInterval": 900
-      }
-    },
-    {
-      "id": "DLZ-VM-01",
-      "groupId": "WN-H1-DLZ",
-      "name": "Druckluft Netzeinspeisung",
-      "attributes": {
-        "serialNumber": "40812277",
-        "ratedCurrent": null,
-        "calibrated": false,
-        "calibrationDue": null,
-        "installedAt": "2020-02-04T07:50:00+01:00",
-        "readingInterval": 900
+        "installedAt": "2019-11-26T08:15:00+01:00"
       }
     },
     {
@@ -332,10 +217,7 @@ Read only the fields you need: later versions of ecorize may add fields to an an
       "attributes": {
         "serialNumber": "04418093",
         "ratedCurrent": null,
-        "calibrated": true,
-        "calibrationDue": "2032-12-31",
-        "installedAt": "2022-10-12T09:10:00+02:00",
-        "readingInterval": 86400
+        "installedAt": "2022-10-12T09:10:00+02:00"
       }
     },
     {
@@ -345,10 +227,7 @@ Read only the fields you need: later versions of ecorize may add fields to an an
       "attributes": {
         "serialNumber": null,
         "ratedCurrent": null,
-        "calibrated": false,
-        "calibrationDue": null,
-        "installedAt": "2024-01-15T10:00:00+01:00",
-        "readingInterval": 900
+        "installedAt": "2024-01-15T10:00:00+01:00"
       }
     },
     {
@@ -358,10 +237,7 @@ Read only the fields you need: later versions of ecorize may add fields to an an
       "attributes": {
         "serialNumber": "2219-0042",
         "ratedCurrent": null,
-        "calibrated": false,
-        "calibrationDue": null,
-        "installedAt": null,
-        "readingInterval": 900
+        "installedAt": null
       }
     }
   ],
@@ -393,16 +269,6 @@ Read only the fields you need: later versions of ecorize may add fields to an an
       "cadenceSeconds": 900,
       "dataOrigin": "measured",
       "attributes": { "obisCode": "1-0:13.7.0" }
-    },
-    {
-      "deviceId": "DLZ-VM-01",
-      "id": "V",
-      "name": "Volumen (Normzustand)",
-      "unit": "Nm³",
-      "temporalType": "point",
-      "cadenceSeconds": 900,
-      "dataOrigin": "measured",
-      "attributes": { "obisCode": null }
     },
     {
       "deviceId": "7ELS0004418093",
@@ -437,13 +303,15 @@ Read only the fields you need: later versions of ecorize may add fields to an an
 }
 ```
 
-- **Groups** nest up to 32 levels deep with `parentId`, which is `null` at the top. A group may have a `kind`, one of the `groupKinds` of the schema. Druckluftzentrale, a room, has none.
-- **Devices** are in a group, or at the top level with `groupId: null`, like the portable logger. When a user imports the channels of a device, ecorize puts their data sources in a meter named after the device, by default.
-- **Channels** belong to a device. `unit` is the unit of their values, like `kWh`: the data source gets the company's unit of exactly that name. Units ecorize doesn't know yet, like `Nm³`, the user chooses when importing. A channel without a unit, like the power factor, leaves it out. `temporalType`, `cadenceSeconds` and `dataOrigin` are explained in the next sections.
-- **The schema** declares, once, the kinds of groups and the attributes of devices and channels, with a label in each language. ecorize shows the attributes as columns, so users can tell channels apart. An attribute is a `string`, a `number` (with an optional `unit`), a `boolean`, a `date` (an ISO 8601 date like `2029-12-31`, the same day wherever it is shown), a `datetime` (an ISO 8601 timestamp with an offset) or a `duration` (a number of seconds). A value may be `null` when it's unknown, like when the portable logger was installed. Keys are a letter followed by up to 63 letters, digits or underscores.
-- **Names** are the source system's own, in whatever language it uses. A name may be empty: ecorize then shows a placeholder.
+- **`groups`**: Optional hierarchy up to 32 levels deep via `parentId` (`null` at root). `kind` must match a key in `schema.groupKinds`.
+- **`devices`**: Belong to a group via `groupId`, or sit at the root with `groupId: null`. When imported, ecorize groups a device's data sources into a meter named after the device by default.
+- **`channels`**: Belong to a device via `deviceId`. `unit` is matched by exact name to a company unit (omit for dimensionless values).
+- **`schema`**: Optional. Declares `groupKinds`, `deviceAttributes`, and `channelAttributes` with localized labels (at least one BCP 47 language tag). Attribute types: `string`, `number` (optional `unit`), `boolean`, `date` (`YYYY-MM-DD`), `datetime` (ISO 8601 with timezone offset), `duration` (non-negative seconds). Unknown attribute values may be `null` or omitted. Keys must match `/^[A-Za-z][A-Za-z0-9_]{0,63}$/`.
+- **`name`**: Source-system name; may be empty (ecorize shows a placeholder).
 
-ecorize answers with how many groups, devices and channels it stored:
+Only `groups`, `devices`, and `channels` are required, and any of them may be empty. Unknown fields are rejected.
+
+Response:
 
 <!-- response: PUT /connector/inventory -->
 
@@ -451,43 +319,82 @@ ecorize answers with how many groups, devices and channels it stored:
 {
   "connectorId": "0e5c4a8e-4b8f-4e43-9a51-6f0c1d2b7a94",
   "stored": true,
-  "groups": 7,
-  "devices": 12,
-  "channels": 21
+  "groups": 2,
+  "devices": 4,
+  "channels": 6
 }
 ```
 
-ecorize replaces the whole inventory with each push, so always push all of it. Mappings of channels that are no longer in it are kept. The example pushes it once it starts, as the meter database may have changed while it was stopped, and whenever the heartbeat asks for it with `refreshInventory: true`, like when a user asks for it in ecorize. If your system tells you when it changes, like when a meter is added, you may also push it then.
+Push the complete inventory on startup, whenever a heartbeat returns `refreshInventory: true`, and optionally when your source notifies you of changes. If reading fails during a refresh, call [`POST /connector/inventory/errors`](#errors-and-http-status-codes) instead; this also clears `refreshInventory`.
 
-## Ids
+Removing a channel from the inventory does not delete existing connector mappings: the heartbeat continues returning them, and the connector should report `error_not_found`.
 
-Groups, devices and channels each have an id, which the connector chooses. ecorize never parses, trims or changes it: any string of 1 to 512 characters works, compared exactly. To ecorize, an id is opaque.
+In ecorize (**Import from a connector**), users select channels from the pushed inventory:
 
-**The id of a device or channel must never change.** A mapping refers to its channel by the ids of its device and itself. When an id changes, ecorize sees a new channel, and the mapping of the old one stops getting values.
+![Selecting channels from a connector inventory in ecorize](docs/images/en/import-channels.png)
 
-So use the source system's own keys, which stay the same: here the meter number as the device id, and the OBIS code or the register's code as the channel id. Never use a position in a list, or a key that a reinstallation or an import of the source system renumbers. If a channel is only unique by several keys, combine them into one id, like `meter-17/1-0:1.8.0`, or encode them, like as base64url of a JSON array.
+1. **Groups**, nested by `parentId`.
+2. **Device**, placed in `groupId`.
+3. **Channels**, listed by `name`. Each selected channel creates a data source.
+4. **Channel attribute** from `schema.channelAttributes` (`obisCode`), shown as a column.
+5. **Channel `unit`**, matched to an ecorize unit in the next step.
+6. **Refresh inventory**, which sets `refreshInventory: true` on the next heartbeat.
 
-A device id is unique within the connector, a channel id within its device, and a group id among the groups.
+### IDs
 
-## Temporal types
+Group, device, and channel IDs are opaque strings of 1–512 characters compared by exact match (never parsed, trimmed, or modified). Group IDs are unique within the connector, device IDs within the connector, and channel IDs within their device.
 
-Values are points or intervals:
+**Device and channel IDs must never change.** Mappings reference `(deviceId, channelId)`; changing an ID breaks the mapping. Derive IDs from stable source-system keys (combining composite keys such as `meter-17/1-0:1.8.0` if needed), never from list indices or renumbered surrogate keys.
 
-- A **point** is a value at a moment, like a meter reading: `{ "time": "2026-06-09T12:15:00Z", "value": 4712.3 }`.
-- An **interval** is a value over a span, like the consumption of 15 minutes: `{ "startTime": "2026-06-09T12:00:00Z", "endTime": "2026-06-09T12:15:00Z", "value": 42.5 }`.
+### Temporal types
 
-A channel sets `temporalType` when its register fixes it. Here, readings of `cumulative` registers are `point`s, and the values of `per_period` registers, like the consumption of each quarter hour or the good parts, are `interval`s.
+- **`point`**: Value at an instant, e.g. a meter reading (`{ "time": "2026-06-09T12:15:00Z", "value": 4712.3 }`).
+- **`interval`**: Value over a span, e.g. 15-minute consumption (`{ "startTime": "2026-06-09T12:00:00Z", "endTime": "2026-06-09T12:15:00Z", "value": 42.5 }`).
 
-A channel leaves `temporalType` out when its values can be either, like the average power of each 15 minutes or the average outdoor temperature of each hour: each is the average over its interval, or a value at the end of it. The user then chooses when importing the channel, and the heartbeat hands out the mapping with the `temporalType` the user chose. The connector sends the values in that shape: the intervals as they are, or each interval as a point at its end, once it was complete (see [`readValues`](src/values.ts)).
+Set `temporalType` on the channel when the source fixes it. Omit `temporalType` when values can be represented as either (such as 15-minute average power): the user chooses on import, and the heartbeat returns the chosen `temporalType` on the mapping. For intervals requested as points, emit each completed interval at its `endTime`.
 
-## Cadence and data origin
+![Choosing Fetch new data from and temporal type during connector import](docs/images/en/import-settings.png)
 
-- **`cadenceSeconds`** is how often new values of a channel arrive in the source system, in seconds. Here, it is the meter's reading interval: 900 for the meters read every 15 minutes, 3600 for the weather station, and 86400 for the gas meter, whose readings arrive once a day. ecorize expects new values at this pace, and tells the user when a data source's values are overdue. The cadence can differ from how far apart the values are: a system that receives the values of each 15 minutes once a night has a cadence of 86400. Leave it out when values don't arrive at a regular pace: ecorize then detects it from how they arrive.
-- **`dataOrigin`** is how the values of a channel came about: `measured`, `estimated` or `calculated`. Every channel needs one. Most here are `measured`. The energy of the heating gas is `calculated` by the meter system from the gas volume, and the outdoor lighting, which has no meter of its own, is `estimated` from its connected load. The data source takes the origin, and so does every value ecorize calculates from it, so reports can tell measured data from estimates. A channel's origin is meant to stay the same: values that came about otherwise are another channel.
+1. **Fetch new data from** becomes the mapping's `requestedFrom`.
+2. **Temporal type** appears when the channel omits `temporalType`.
 
-## Windows and the window rule
+### Cadence and data origin
 
-The connector sends the values of a mapping one window at a time, 31 days at most per request ([`syncMapping`](src/values.ts)):
+- **`cadenceSeconds`**: How often new values arrive in the source system, in seconds (used for overdue detection). This can differ from sample spacing — for example, 15-minute values delivered once per night have `cadenceSeconds: 86400`. Omit when arrival is irregular so ecorize detects the cadence automatically.
+- **`dataOrigin`**: `measured` (default when omitted), `estimated`, or `calculated`. Applied to the data source and propagated through calculations. If values have a different origin, expose them as a separate channel.
+
+### Dry-run validation
+
+Append `?dryRun=true` to validate an inventory without storing it or clearing `refreshInventory`:
+
+```sh
+curl -sS -X PUT "https://api.ecorize.com/api/v1/connector/inventory?dryRun=true" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d @inventory.json
+```
+
+A valid dry run returns `200` with `"stored": false`. An invalid request changes nothing and returns `400` with all validation issues (unique IDs, valid parent/device references, acyclic groups within 32 levels, declared kinds/attributes, matching value types):
+
+<!-- response: PUT /connector/inventory 400 -->
+
+```json
+{
+  "code": "INVALID_REQUEST",
+  "message": "The request is invalid.",
+  "issues": [
+    { "path": ["groups", 2, "parentId"], "message": "No group has this id." },
+    {
+      "path": ["devices", 5, "attributes", "ratedCurrent"],
+      "message": "The value must be a number, or null."
+    }
+  ]
+}
+```
+
+## Pushing values
+
+Push values for each mapping returned by the heartbeat via [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values), one window at a time:
 
 <!-- request: POST /connector/mappings/{id}/values -->
 
@@ -508,65 +415,14 @@ The connector sends the values of a mapping one window at a time, 31 days at mos
 }
 ```
 
-- `window` is the stretch of time the connector read. It is required, also when the source has no values in it: `to` tells ecorize how far the connector has looked, and the next heartbeat hands it out as the mapping's `checkedUntil`. ecorize shows it as "Fetched until".
-- `values` are every value the source has in the window, in the shape of the mapping's `temporalType`, which the request repeats. They must lie within the window.
-- `status` is `in_sync` when the window reaches the present, and `catching_up` while there's more to send.
-- `clearWindow` makes the window replace what ecorize has in it. See [the next sections](#replacing-a-window-clearwindow-and-onconflict).
+- **`window`**: The time range queried (`to >= from`). Always send empty windows too: `window.to` advances `checkedUntil` ("Fetched until" in ecorize).
+- **`values`**: All numeric values in the window matching the mapping's `temporalType`. Omit missing/non-numeric readings; send JSON numbers, not strings.
+- **`status`**: `in_sync` when the window reaches the live edge, `catching_up` during backfill.
+- **`clearWindow`**: Replaces stored values in the window; all pushed values must then lie inside `[window.from, window.to]`.
 
-**Where a window starts.** Each cycle, the first window of a mapping starts at ([`windowStart`](src/values.ts)):
+The protocol imposes no maximum window duration. Size windows to a few thousand values per request (the example caps windows at 31 days of 15-minute data).
 
-```
-from = max(requestedFrom, newestValueAt, checkedUntil − reading interval − 1 day)
-```
-
-leaving out `newestValueAt` and `checkedUntil` while they are `null`. In words: continue at the newest value sent, but look back at most a day and a reading interval before how far the connector already looked, and never before the time the user wants the values from.
-
-**Where it ends.** `to = min(from + 31 days, now)`. When `to` reached the present, the mapping is in sync until the next cycle. Otherwise the window is sent with `catching_up`, and the next window starts right away at its `to`. To keep one long history from holding up the newest values of the other mappings, or the heartbeat, the example sends at most four windows per mapping in a cycle, starts with the mappings that got furthest, and stops when the next heartbeat is due.
-
-How the rule plays out:
-
-| Situation                                                          | `from`                                                                  |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| The first sync: no values sent yet                                 | `requestedFrom`                                                         |
-| Steady state: values arrive as they're measured                    | `newestValueAt`, about where the last window ended                      |
-| A reading that arrives late, like the gas meter's                  | `newestValueAt`, the last reading, until the late one is there          |
-| No values for more than a day, like a meter that was off           | A day and a reading interval before `checkedUntil`                      |
-| A user changes the mapping, like moving "Fetch new data from" back | `requestedFrom`: ecorize removes the values and starts the mapping over |
-
-When a user changes a mapping, ecorize removes the values of its data source, raises its `revision`, and hands it out with `checkedUntil` and `newestValueAt` set back to `null`: the rule then starts at the new `requestedFrom`, like a first sync.
-
-## Late values and gaps
-
-Values often reach the source system late. The gas meter here is read at midnight, but its reading only reaches the meter database the next morning at 06:00. Between midnight and 06:00, the connector looks past midnight and finds nothing new. A connector that simply continued at the end of its last window would never look at midnight again, and miss the reading.
-
-That's why a window starts at the newest value sent rather than at the end of the last window: until the reading of midnight is there, every window starts at the reading of the midnight before, and so finds the new reading once it arrives. The windows that looked past midnight without it did no harm, since [a window replaces itself](#replacing-a-window-clearwindow-and-onconflict). The same goes for the gas energy, a daily interval that only exists once the day's volume is known.
-
-Starting at the newest value alone would go wrong for a meter that delivers nothing for a long time, like one that was switched off for a month, or the offline canteen meter if it had readings once: every cycle would read the whole gap again, and more each time. So the window starts at most a day and a reading interval before how far the connector already looked. In ecorize, a stretch of at least two cadences without values after the newest one shows as such, and a mapping that never got a value shows "No values from the source system".
-
-The price: a value that reaches the meter database more than a day after the connector looked past its time isn't sent. If your system can be later than that, like a data logger that uploads once a week, raise `LATE_VALUES_MS` in [`values.ts`](src/values.ts) to how late it can be. A larger look-back costs a larger window to read and send each cycle, nothing else.
-
-## Replacing a window: clearWindow and onConflict
-
-With `clearWindow`, ecorize first removes the values the data source has in the window, and then stores the values sent. A window sent again therefore replaces itself, which makes every request safe to repeat:
-
-- A request that timed out, or whose answer got lost, can simply be sent again. Nothing is ever stored twice.
-- A reading the meter system corrected is sent with the next window that covers it, and replaces the old one.
-- A value the source no longer has disappears from ecorize too, as the window sent without it replaces it.
-
-So the values of a window must be exactly the values the source has in it:
-
-- **Intervals**: `"clearWindow": true` removes the intervals that lie within the window, those that start at `from` or later and end at `to` or earlier. The connector sends the same: the intervals within the window.
-- **Points**: `"clearWindow": { "from": "inclusive", "to": "inclusive" }` removes the points in the window, with a point exactly at `from` or `to` included. The connector reads the same: `time >= from AND time <= to`. Both ends are included so the reading at `requestedFrom` is part of the first window. A window then starts at the newest reading, which it sends again: it replaces itself, which changes nothing. Use `"exclusive"` for an end your source doesn't include.
-
-`onConflict` says what ecorize does when a value collides with one the data source already has outside of what `clearWindow` removed: intervals collide when they overlap, points when they are at the same time.
-
-- `reject`, the default: ecorize answers 409 and stores nothing of the request.
-- `keep`: ecorize keeps the value it has and leaves out the new one.
-- `overwrite`: ecorize removes the value it has and stores the new one.
-
-With `clearWindow`, nothing in the window is left to collide with, so the example leaves `onConflict` out. Use `keep` or `overwrite` when your connector can't send whole windows, like when the source only tells what's new since the last request: then `clearWindow` would remove values that the request doesn't send again.
-
-ecorize answers with what it did:
+Response:
 
 <!-- response: POST /connector/mappings/{id}/values -->
 
@@ -574,26 +430,78 @@ ecorize answers with what it did:
 { "ignored": false, "ingested": 2, "skipped": 0, "removed": 1 }
 ```
 
-`ingested` values were stored, `skipped` were left out as `onConflict` was `keep`, and `removed` values of the data source were replaced. Here, the reading of 11:45 that the window sent again.
+`ingested` counts stored values, `skipped` counts values ignored under `onConflict: "keep"`, and `removed` counts previously stored values deleted by `clearWindow` or `onConflict: "overwrite"`.
 
-## Revisions and ignored
+### Window calculation and late values
 
-Each mapping the heartbeat hands out has a `revision`. It goes up when a user changes the mapping, like its channel or "Fetch new data from", which removes the values of its data source. The connector sends the revision back with the values and errors of the mapping.
+Start the first window of a cycle at:
 
-When a user changed the mapping between the heartbeat and the request, the revision is out of date: the values were read for the mapping as it was. ecorize stores nothing and answers `"ignored": true` (with `ingested`, `skipped` and `removed` all 0). The connector then stops sending that mapping in this cycle, and the next heartbeat hands it out as it is now. An error report with an out-of-date revision is ignored the same way.
+```
+from = max(requestedFrom, newestValueAt, checkedUntil − readingInterval − lookback)
+```
 
-## Statuses
+Omit `newestValueAt` and `checkedUntil` while `null`, and omit `readingInterval` if the source has no fixed interval (it ensures an interval ending just before `checkedUntil` is still read whole). End the window at `to = min(from + windowLength, now)`. If `from` is in the future (a future `requestedFrom`), skip the mapping until `from <= now`. If `to < now`, send `status: "catching_up"` and advance the next window's `from` to `to`.
 
-- **The source**, in the heartbeat: `ok` when the connector reaches its system, or why not: `error_connection_failed`, `error_auth_failed` or `error_other`, with a `message`. ecorize shows it with the connector.
-- **A mapping**, with each window: `in_sync` when the window reaches the present, and `catching_up` while there's more to send. ecorize shows the mapping as in sync or catching up, with how far the connector has looked ("Fetched until").
-- **Overdue values**: with `in_sync`, the time from `to` until the request is how far your connector stays behind the present on purpose. ecorize allows for it when it judges, with the channel's cadence, whether a data source's values are overdue. So if your source needs time to finish recording, like a day, only look up to then: the wait doesn't count against you. Windows with `catching_up` don't change it, so a data source still turns overdue while the connector catches up after an outage.
-- **The software**, in the heartbeat: here `ecorize-connector-example` and the version from `package.json`.
+| Case                                         | Starting `from`                                                         |
+| -------------------------------------------- | ----------------------------------------------------------------------- |
+| First sync (`checkedUntil` is `null`)        | `requestedFrom`                                                         |
+| Normal operation                             | `newestValueAt`                                                         |
+| Delayed data (e.g., midnight reading at 06h) | `newestValueAt`, re-checking the gap until the delayed reading arrives  |
+| Long gap (longer than `lookback`)            | `checkedUntil − readingInterval − lookback`                             |
+| User edited mapping                          | `requestedFrom` (values cleared, `checkedUntil`/`newestValueAt` `null`) |
 
-## Errors and messages
+Starting at `newestValueAt` catches late-arriving values without missing them when an earlier cycle already advanced `checkedUntil`. Capping the lookback (e.g., 1 day in the example) prevents a meter that is offline for weeks from re-querying the entire outage every cycle. Set `lookback` at least as long as your source's maximum delivery delay (e.g., 7 days for a weekly logger).
 
-Nobody reads the logs of a connector that runs in a corner of a network. So everything a user could fix goes to ecorize, with a message that says what is wrong. ecorize shows the message as it is, in whatever language the connector writes it, until the status changes. A message has at most 2000 characters.
+If a mapping has no values for at least two cadences after `newestValueAt`, ecorize highlights the gap; if it sees no values at all across two cadences from `requestedFrom`, ecorize shows "No values from the source system".
 
-**The system can't be reached at all**: say so in the heartbeat, with the source status and its message:
+### Replacing windows: clearWindow and onConflict
+
+With `clearWindow`, ecorize deletes existing values in the window before inserting the pushed values. Requests are idempotent (safe to retry after timeouts) and automatically propagate source-side corrections and deletions. Every pushed value must lie inside the window, and the request must contain all source values for that window:
+
+- **Intervals**: `"clearWindow": true` removes stored intervals with `startTime >= window.from` and `endTime <= window.to`.
+- **Points**: `"clearWindow": { "from": "inclusive", "to": "inclusive" }` removes points in `[from, to]`. Use `"exclusive"` on any bound your source query excludes. Include both ends on the first window so a reading at `requestedFrom` is captured.
+
+`onConflict` controls collisions with values remaining outside `clearWindow` (overlapping intervals, or points at the exact same timestamp):
+
+- `reject` (default): returns `409 CONFLICT` and writes nothing.
+- `keep`: retains existing values and skips colliding new values.
+- `overwrite`: replaces colliding existing values with the new ones.
+
+With `clearWindow` and aligned interval boundaries, collisions do not occur and `onConflict` can be omitted. Use `keep` or `overwrite` without `clearWindow` only when a source delivers incremental deltas rather than full windows.
+
+### Sources without history
+
+For live-only sources (Modbus, M-Bus, PLC registers, MQTT) that cannot be queried retroactively:
+
+- **Poll mapped channels and push windows as you go.** Push a window spanning from the oldest unsent value to the current read time. Use `clearWindow` so retries remain idempotent. Only channels present in the heartbeat (or the last successful heartbeat while ecorize is unreachable) need polling.
+- **Buffer unsent values with their `revision`.** While ecorize is unreachable, buffer readings along with each mapping's `revision` and flush oldest-first once connectivity returns. If ecorize responds with `"ignored": true`, discard buffered readings for that stale revision. Remove buffered readings only after a `200` response.
+- **Prefer cumulative registers over instantaneous values.** Reading cumulative energy registers means a missed poll only reduces resolution, whereas a missed instantaneous power reading is lost permanently.
+
+### Revisions and ignored responses
+
+When a user edits a mapping (channel or "Fetch new data from"), ecorize deletes its stored values, increments `revision`, and resets `checkedUntil` and `newestValueAt` to `null`.
+
+Always echo the heartbeat's `revision` when pushing values or errors. If the mapping changed after the heartbeat, ecorize returns `200` with `"ignored": true` (and `ingested: 0, skipped: 0, removed: 0`) and writes nothing. Stop pushing that mapping for the current cycle and pick up its new state on the next heartbeat. Error reports with a stale revision are also ignored (`204`).
+
+### Sync status and overdue detection
+
+On `status: "in_sync"` pushes that reach `checkedUntil`, ecorize records the intentional lag (`requestTime - window.to`) and adds it to the channel's cadence before marking values overdue. If your source finalizes data with a fixed delay (e.g., 1 day), cap `window.to` accordingly so the delay is not flagged as overdue. Pushes with `status: "catching_up"` do not update this lag.
+
+A mapped data source's details page reflects these fields:
+
+<img src="docs/images/en/data-source.png" alt="Details of a connector-mapped data source in ecorize" width="600">
+
+1. **Data origin**: channel's `dataOrigin`.
+2. **Cadence**: channel's `cadenceSeconds`.
+3. **Fetch new data from**: mapping's `requestedFrom`.
+4. **Fetched until**: latest `window.to` (returned as `checkedUntil`).
+5. **Synchronization**: `status` of the last window and its timestamp.
+
+## Errors and HTTP status codes
+
+Report errors that users can see or act on to ecorize. Messages are displayed verbatim in ecorize until the status changes (max 2000 characters; never include secrets or API keys).
+
+**Source system unreachable:** Report in `POST /connector/heartbeat` using `source.status` (`error_connection_failed`, `error_auth_failed`, or `error_other`) and `source.message`. Do not report individual mapping errors while the source itself is down, as consecutive failures pause mappings.
 
 <!-- request: POST /connector/heartbeat -->
 
@@ -609,9 +517,7 @@ Nobody reads the logs of a connector that runs in a corner of a network. So ever
 }
 ```
 
-Don't report each mapping as failed then: the mappings aren't the problem, and failures pause them (see below). The example sends no values while its database can't be opened.
-
-**The inventory can't be read**, or ecorize refused it: report it instead of the inventory. ecorize keeps the last inventory, and shows the message with the connector:
+**Inventory read or rejection error:** Send [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors) (`204 No Content`). ecorize retains the previous inventory and clears `refreshInventory`:
 
 <!-- request: POST /connector/inventory/errors -->
 
@@ -622,7 +528,7 @@ Don't report each mapping as failed then: the mappings aren't the problem, and f
 }
 ```
 
-**The values of a mapping can't be read**, or ecorize refused them: report it with the mapping's revision. Use `error_not_found` when the system doesn't have the channel (anymore), `error_rejected` when ecorize refused the values (400 or 409), and `error_other` otherwise, like for the offline canteen meter:
+**Mapping read or rejection error:** Send [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) (`204 No Content`) with the mapping's `revision`. Use `error_not_found` when the channel no longer exists, `error_rejected` when ecorize refused the values (`400` or `409`), and `error_other` otherwise:
 
 <!-- request: POST /connector/mappings/{id}/errors -->
 
@@ -634,102 +540,133 @@ Don't report each mapping as failed then: the mappings aren't the problem, and f
 }
 ```
 
-Both error reports are answered with 204 and no body.
+**Automatic pause:** After 3 consecutive mapping error reports without a successful value push in between, ecorize pauses the mapping and omits it from heartbeats until a user retries or edits it. A successful value push resets the failure counter. Never report ecorize network/server errors as mapping errors.
 
-**After three failures of a mapping in a row, ecorize pauses it:** the heartbeat leaves it out until a user retries it or changes it in ecorize. A window sent successfully resets the count. So import a channel of the canteen meter: after three heartbeats it shows as failed, with the meter's message.
+<img src="docs/images/en/data-source-failed.png" alt="Details of a data source with a failed and paused connector mapping" width="600">
 
-How the example handles the answers of ecorize:
+1. **Status**: indicates fetching failed.
+2. **Synchronization**: reported `status`, `message`, "Stopped" badge (paused after 3 failures), and retry button.
 
-| Answer                  | What the example does                                                                                                                           |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400 `INVALID_REQUEST`   | Logs every issue with its path. For values, reports `error_rejected`; for the inventory, an inventory error. Sending the same again won't help. |
-| 401 `UNAUTHORIZED`      | The API key is missing or wrong. Logs a hint to check `ECORIZE_API_KEY`, and waits before the next cycle.                                       |
-| 403 `CONNECTOR_UNKNOWN` | The API key doesn't belong to a connector. Logs a hint, and waits before the next cycle.                                                        |
-| 404 `MAPPING_UNKNOWN`   | A user deleted the mapping. Forgets it; the next heartbeat no longer hands it out.                                                              |
-| 409 `CONFLICT`          | The values collide with values the data source has. Reports `error_rejected`.                                                                   |
-| 429, 5xx, no answer     | ecorize can't answer now. Waits twice as long after each failed cycle, up to five minutes, and at least the `Retry-After` of a 429.             |
+### Handling HTTP responses
 
-When ecorize refuses a window, the connector doesn't send a later window instead, as that would skip the refused values: the mapping stays where it was, and the user sees why.
+| Status                  | Action                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 400 `INVALID_REQUEST`   | Log all `issues` with paths. Report `error_rejected` for values or an inventory error for inventory. Do not retry unchanged. |
+| 401 `UNAUTHORIZED`      | Missing or invalid API key. Log and wait for the next cycle.                                                                 |
+| 403 `CONNECTOR_UNKNOWN` | API key does not belong to a connector (e.g., deleted connector). Log and wait for the next cycle.                           |
+| 404 `MAPPING_UNKNOWN`   | Mapping was deleted. Drop it; the next heartbeat will omit it.                                                               |
+| 409 `CONFLICT`          | Values collide with existing data. Report `error_rejected`.                                                                  |
+| 5xx (single mapping)    | Log and retry that mapping on the next cycle. Do not report a mapping error.                                                 |
+| 429 or network failure  | Abort the current cycle and back off exponentially (up to 5 minutes), honoring `Retry-After` on 429.                         |
 
-## Validating with the dry run
+When a window is rejected (`400`/`409`), do not skip ahead to later windows; stop syncing that mapping so no values are silently dropped.
 
-ecorize checks every request completely. A request with problems changes nothing, and is answered with 400 and every problem, each with where it is:
+## Example connector
 
-<!-- response: PUT /connector/inventory 400 -->
+This repository includes a TypeScript example connector with zero runtime dependencies (runs directly on Node 24.11+). It reads a simulated SQLite meter database (`Werk Nord`) using `node:sqlite` and `fetch`.
 
-```json
-{
-  "code": "INVALID_REQUEST",
-  "message": "The request is invalid.",
-  "issues": [
-    { "path": ["groups", 2, "parentId"], "message": "No group has this id." },
-    {
-      "path": ["devices", 5, "attributes", "ratedCurrent"],
-      "message": "The value must be a number, or null."
-    }
-  ]
-}
-```
+### Quick start
 
-While you build your connector, let ecorize check your inventory without storing it: `PUT /api/v1/connector/inventory?dryRun=true` checks it exactly like a real push, and changes nothing in ecorize. `node --run check-inventory` does that with the inventory of the meter database:
-
-```
-$ node --run check-inventory
-ecorize accepts the inventory: 7 groups, 12 devices, 21 channels. Nothing was stored.
-```
-
-Its answer is the same as for a real push, with `"stored": false`.
-
-What ecorize checks, among others: ids are unique and refer to groups and devices that exist, groups aren't inside themselves, keys of kinds and attributes are a letter followed by letters, digits or underscores, every kind and attribute used is declared in the schema and its values fit its type, every channel has a data origin. For values: the window doesn't end before it starts, times are in UTC, intervals end after they start and don't overlap, and with `clearWindow`, the values lie in the window.
-
-## API reference
-
-The reference of the connector protocol, with every field and answer, is at [https://api.ecorize.com/api/v1/docs](https://api.ecorize.com/api/v1/docs), and its OpenAPI document at [https://api.ecorize.com/api/v1/openapi.json](https://api.ecorize.com/api/v1/openapi.json). If you like, generate a client for your language from the OpenAPI document, with a generator like OpenAPI Generator. The example doesn't, to show the plain requests.
-
-Version 1 of the protocol only changes in ways that keep connectors working: answers may get new fields, and requests new optional ones.
-
-## Building your own connector: a checklist
-
-Start from this example, and replace what reads the meter database with what reads your system.
-
-**Replace:**
-
-- [`src/meter-database.ts`](src/meter-database.ts): connect to your system, and tell the heartbeat whether that worked (`ok`, or `error_connection_failed`, `error_auth_failed`, `error_other` with a message), with your system's name and version.
-- [`readInventory`](src/inventory.ts): your groups, devices and channels, and the schema of their kinds and attributes.
-- The channel lookup in [`syncMapping`](src/values.ts) and [`readValues`](src/values.ts): read the values of a channel in a window, exactly the ones `clearWindow` removes.
-- `name` and `version` in [`package.json`](package.json), which the heartbeat reports as your connector's software.
-- The simulator, which you don't need.
-
-**Keep:** the loop in [`connector.ts`](src/connector.ts), [`ecorize.ts`](src/ecorize.ts), [`heartbeat.ts`](src/heartbeat.ts), [`errors.ts`](src/errors.ts), and in [`values.ts`](src/values.ts) the window rule, the windows of 31 days, `clearWindow` and the statuses.
-
-**Check:**
-
-- [ ] The ids of devices and channels are your system's own keys, and never change.
-- [ ] Every channel has a `dataOrigin`, and a `temporalType` and `cadenceSeconds` when your system fixes them.
-- [ ] The values of a window are exactly the values your system has in it, so that `clearWindow` replaces the window.
-- [ ] Times are sent in UTC, like `2026-06-09T12:00:00Z`. Convert local times of your system with their time zone, and mind the switch to and from daylight saving time.
-- [ ] A late value is still sent: check how late your system can be, and set the look-back to match.
-- [ ] Everything a user could fix is reported to ecorize, with a message that says what's wrong. Messages never contain passwords or the API key.
-- [ ] The heartbeat goes out on time, also while the connector catches up on a long history.
-- [ ] `node --run check-inventory`, or your own dry run, is accepted by ecorize.
-- [ ] The connector runs as a service that starts with the machine and restarts after a crash, like a systemd service, a Windows service or a Docker container with `--restart unless-stopped`.
-- [ ] The machine reaches `https://api.ecorize.com` over HTTPS. If your network needs a proxy, Node 24 uses the `HTTPS_PROXY` variable when `NODE_USE_ENV_PROXY=1` is set.
-- [ ] The API key is kept like a password: in a settings file only the service can read, never in the code.
-
-## Checks
+Requires Node 24.11+ and a connector API key from ecorize (**Settings → Connectors**).
 
 ```sh
-pnpm install          # Only the tools for the checks: TypeScript, oxlint, oxfmt, Vitest.
+cp .env.example .env
+# Set ECORIZE_API_KEY in .env. .env.example sets ECORIZE_URL to https://api.ecorize.com.
+
+node --run simulate          # Terminal 1: creates meters.db and generates live data
+node --run check-inventory   # Optional: dry-run inventory validation
+node --run start             # Terminal 2: starts the connector
+```
+
+The simulator backfills from January 1 of the previous year and then appends new values in real time. On startup, the connector sends a heartbeat and pushes the inventory:
+
+```
+2026-06-09T12:00:30.112Z info Connector starting ecorize=https://api.ecorize.com database=./meters.db heartbeatIntervalSeconds=60
+2026-06-09T12:00:30.410Z info Heartbeat sent source=ok mappings=0 refreshInventory=true
+2026-06-09T12:00:30.655Z info Inventory pushed groups=7 devices=12 channels=21
+```
+
+Import channels in ecorize to see backfill and live syncing. Importing a channel of the canteen meter (`Kantine`) demonstrates a failing mapping that pauses after 3 failed cycles.
+
+Example connector `.env` configuration (read via Node's `--env-file-if-exists=.env`):
+
+| Variable                     | Default       | Description                                                           |
+| ---------------------------- | ------------- | --------------------------------------------------------------------- |
+| `ECORIZE_URL`                |               | ecorize API host without `/api/v1` (e.g., `https://api.ecorize.com`). |
+| `ECORIZE_API_KEY`            |               | Connector API key.                                                    |
+| `DATABASE_PATH`              | `./meters.db` | Path to the SQLite database used by the simulator and connector.      |
+| `HEARTBEAT_INTERVAL_SECONDS` | `60`          | Heartbeat interval in seconds.                                        |
+
+Behind an HTTPS proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1`. Scripts pass `--disable-warning=ExperimentalWarning` to suppress Node 24's `node:sqlite` notice.
+
+### Code layout
+
+1. [`src/main.ts`](src/main.ts): configuration loading, startup, signal handling.
+2. [`src/connector.ts`](src/connector.ts): main loop (heartbeat → inventory → values) and backoff.
+3. [`src/ecorize.ts`](src/ecorize.ts): `fetch` wrapper with bearer auth and error parsing.
+4. [`src/meter-database.ts`](src/meter-database.ts): read-only SQLite connection and source health check.
+5. [`src/heartbeat.ts`](src/heartbeat.ts): heartbeat request.
+6. [`src/inventory.ts`](src/inventory.ts): inventory builder from SQLite tables.
+7. [`src/values.ts`](src/values.ts): window rule (`windowStart`), `clearWindow`, `LATE_VALUES_MS`, and value serialization.
+8. [`src/errors.ts`](src/errors.ts): inventory and mapping error reporting.
+
+Supporting files: [`src/check-inventory.ts`](src/check-inventory.ts) (dry-run CLI) and [`src/simulator`](src/simulator) (deterministic data generator).
+
+### Simulated database
+
+`meters.db` stores UTC Unix timestamps in seconds (`datetime(time, 'unixepoch')`).
+
+| Table       | Key columns                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locations` | `id`, `parent_id`, `name`, `kind` (`site`, `building`, `distribution_board`, or `NULL`)                                                                                                                                       |
+| `meters`    | `id`, `location_id`, `name`, `medium`, `manufacturer`, `serial_number`, `ct_ratio`, `rated_current`, `calibrated`, `calibration_due`, `installed_at`, `reading_interval` (s), `status` (`online`/`offline`), `status_message` |
+| `registers` | `meter_id`, `id`, `name`, `unit`, `kind` (`cumulative` → point, `per_period` → interval, `average` → omitted), `origin` (`dataOrigin`), `obis_code`                                                                           |
+| `readings`  | `meter_id`, `register_id`, `time`, `value`                                                                                                                                                                                    |
+| `intervals` | `meter_id`, `register_id`, `start_time`, `end_time`, `value`                                                                                                                                                                  |
+
+```
+Werk Nord (site)
+├── Gaszähler Heizung                     7-0:3.0.0 volume (daily); WAERMEMENGE energy/day (calculated)
+├── Außenbeleuchtung Hof (virtual meter)  SCHAETZWERT energy/15 min (estimated)
+├── Niederspannungshauptverteilung NSHV (distribution board)
+│   └── Hauptzähler Einspeisung           1.8.0 readings, 1.29.0 consumption, 1.4.0 power, 13.7.0 power factor
+├── Halle 1 (building)
+│   ├── BDE-Terminal Halle 1              GUT good parts/15 min
+│   ├── Unterverteilung UV 1.2 (distribution board)
+│   │   └── Halle 1 Fertigung             1.8.0, 1.29.0
+│   └── Druckluftzentrale (no kind)
+│       ├── Druckluftstation Kompressoren 1.8.0, 1.29.0
+│       └── Druckluft Netzeinspeisung     V volume, Q flow
+├── Halle 2 (building)
+│   └── Halle 2 Montage                   1.8.0, 1.29.0
+└── Verwaltungsgebäude (building)
+    ├── Verwaltungsgebäude                1.8.0, 1.29.0
+    ├── Kantine (Funkmodul gestört)       1.8.0, offline
+    └── Wetterstation Dach                TA outdoor temperature (hourly)
+Messkoffer 2 – Absauganlage Halle 2       1.4.0 power (portable logger, no group)
+```
+
+### Adapting the example
+
+To build a TypeScript/JavaScript connector from this repository:
+
+- **Replace:** [`src/meter-database.ts`](src/meter-database.ts) (connectivity/health), [`readInventory`](src/inventory.ts), channel lookup and [`readValues`](src/values.ts), `name`/`version` in [`package.json`](package.json), and remove `src/simulator`.
+- **Keep:** [`src/connector.ts`](src/connector.ts), [`src/ecorize.ts`](src/ecorize.ts), [`src/heartbeat.ts`](src/heartbeat.ts), [`src/errors.ts`](src/errors.ts), and the windowing/`clearWindow`/status logic in [`src/values.ts`](src/values.ts).
+
+### Development checks
+
+Requires [pnpm](https://pnpm.io):
+
+```sh
+pnpm install
 node --run typecheck
 node --run lint
 node --run format:check
 node --run test
 ```
 
-## Contributing
+## Contributing and license
 
-Issues and pull requests are welcome. This repository is published from ecorize's own repository, where the example connector is developed together with ecorize and its tests: we apply a pull request there, and it appears here with the next update, with you as its co-author.
+Issues and pull requests are welcome. This repository is published from ecorize's main repository; accepted PRs are applied upstream and synced here with co-author attribution.
 
-## License
-
-[Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE). You may use the code of the example connector to build your own connector, also one you don't publish.
+Licensed under the [Apache License 2.0](LICENSE) (see [`NOTICE`](NOTICE)). You may use this code in proprietary or internal connectors.

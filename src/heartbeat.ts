@@ -62,7 +62,7 @@ export async function sendHeartbeat(
     {
       // The name of the connector's software stays the same across its versions; the version tells them apart.
       software: { name: packageJson.name, version: packageJson.version },
-      // ecorize considers the connector offline after it missed three heartbeats.
+      // ecorize considers the connector offline after it missed 20 heartbeats in a row.
       heartbeatIntervalSeconds,
       source,
     },
