@@ -14,16 +14,10 @@
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
     "check-inventory": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/check-inventory.ts",
     "typecheck": "tsc",
-    "test": "vitest",
-    "lint": "oxlint",
-    "lint:fix": "oxlint --fix",
-    "format:check": "oxfmt --check",
-    "format": "oxfmt"
+    "test": "vitest"
   },
   "devDependencies": {
     "@types/node": "^24.12.2",
-    "oxfmt": "0.78.0",
-    "oxlint": "1.97.0",
     "tsrs": "7.1.0-rc.1",
     "typescript": "7.1.0-beta",
     "vitest": "^4.1.10"

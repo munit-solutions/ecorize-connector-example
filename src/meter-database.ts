@@ -62,5 +62,4 @@ export const queryRows = <Row>(
   ...parameters: SQLInputValue[]
 ) =>
   // The query selects the columns of `Row`, which SQLite can't tell TypeScript.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   database.prepare(sql).all(...parameters) as Row[];

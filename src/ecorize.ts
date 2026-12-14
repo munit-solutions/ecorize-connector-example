@@ -89,7 +89,6 @@ export async function callEcorize<Answer>(
     );
   }
   // Typed as the protocol documents the answer, without checking it.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return answer as Answer;
 }
 

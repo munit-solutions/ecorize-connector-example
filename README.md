@@ -61,7 +61,7 @@ sequenceDiagram
 
 Key rules:
 
-- **Stateless by default.** ecorize stores sync progress (`checkedUntil`, `newestValueAt`, `revision`) and returns it on every heartbeat. Only sources without historical queries need local buffering; see [Sources without history](#sources-without-history).
+- **Stateless by default.** ecorize stores sync progress (`checkedUntil`, `newestValueAt`, `revision`) and returns it on every heartbeat.
 - **Timestamps must be UTC with a trailing `Z`** (e.g., `2026-06-09T12:00:00Z` or `2026-06-09T12:00:00.000Z`). Offsets — including `+00:00` — are rejected everywhere except in inventory `datetime` attributes. Watch default formatters (Python `isoformat()`, .NET `DateTimeOffset` `"O"`, PowerShell `Get-Date -Format o`) and handle daylight saving transitions when converting local source timestamps.
 - **No overlapping cycles, on-time heartbeats.** Skip a tick if the previous cycle is still running to avoid pushing duplicate windows concurrently. During long backfills, cap windows per cycle so the next heartbeat goes out on schedule.
 - **Backwards compatibility.** Protocol v1 only makes additive changes (new response fields, new optional request fields). Ignore unknown fields in responses.
@@ -137,7 +137,7 @@ Response:
 }
 ```
 
-Each entry in `mappings` is a channel imported into an ecorize data source. `deviceId` and `channelId` are the IDs from your inventory; `requestedFrom`, `checkedUntil`, and `newestValueAt` drive the [window calculation](#window-calculation-and-late-values).
+Each entry in `mappings` is a channel imported into an ecorize data source. `deviceId` and `channelId` are the IDs from your inventory; `requestedFrom`, `checkedUntil`, and `newestValueAt` decide [which windows to send](#choosing-windows).
 
 In **Settings → Connectors**, ecorize displays the reported heartbeat and inventory status:
 
@@ -420,7 +420,7 @@ Push values for each mapping returned by the heartbeat via [`POST /connector/map
 - **`status`**: `in_sync` when the window reaches the live edge, `catching_up` during backfill.
 - **`clearWindow`**: Replaces stored values in the window; all pushed values must then lie inside `[window.from, window.to]`.
 
-The protocol imposes no maximum window duration. Size windows to a few thousand values per request (the example caps windows at 31 days of 15-minute data).
+The protocol imposes no maximum window duration. Size windows to a few thousand values per request, and longer than your longest interval, which a window has to hold whole (the example caps windows at 31 days of 15-minute data).
 
 Response:
 
@@ -432,7 +432,7 @@ Response:
 
 `ingested` counts stored values, `skipped` counts values ignored under `onConflict: "keep"`, and `removed` counts previously stored values deleted by `clearWindow` or `onConflict: "overwrite"`.
 
-### Window calculation and late values
+### Choosing windows
 
 Start the first window of a cycle at:
 
@@ -440,19 +440,17 @@ Start the first window of a cycle at:
 from = max(requestedFrom, newestValueAt, checkedUntil − readingInterval − lookback)
 ```
 
-Omit `newestValueAt` and `checkedUntil` while `null`, and omit `readingInterval` if the source has no fixed interval (it ensures an interval ending just before `checkedUntil` is still read whole). End the window at `to = min(from + windowLength, now)`. If `from` is in the future (a future `requestedFrom`), skip the mapping until `from <= now`. If `to < now`, send `status: "catching_up"` and start the next window at `to`, or at the start of an interval that starts after `from` and reaches past `to`, so it is sent whole.
+Omit the `newestValueAt` or `checkedUntil` term when that field is `null`.
 
-| Case                                         | Starting `from`                                                         |
-| -------------------------------------------- | ----------------------------------------------------------------------- |
-| First sync (`checkedUntil` is `null`)        | `requestedFrom`                                                         |
-| Normal operation                             | `newestValueAt`                                                         |
-| Delayed data (e.g., midnight reading at 06h) | `newestValueAt`, re-checking the gap until the delayed reading arrives  |
-| Long gap (longer than `lookback`)            | `checkedUntil − readingInterval − lookback`                             |
-| User edited mapping                          | `requestedFrom` (values cleared, `checkedUntil`/`newestValueAt` `null`) |
+- **`requestedFrom`**: the earliest time the user wants values from. On the first sync or after a mapping edit, the other two are `null`, so you start here.
+- **`newestValueAt`**: timestamp of the newest value ecorize has (`endTime` for intervals). Starting here instead of `checkedUntil` picks up values that arrive late in your source, such as readings a logger uploads once a day.
+- **`checkedUntil − readingInterval − lookback`**: the cap on how far back you look for late values, so a channel with no values for weeks isn't re-queried from the start of the gap on every cycle. Set `lookback` to your source's longest delivery delay (the example uses 1 day). `readingInterval` adds room for one full interval so an interval ending within `lookback` of `checkedUntil` still fits in the window; omit it if your source has no fixed interval.
 
-Starting at `newestValueAt` catches late-arriving values without missing them when an earlier cycle already advanced `checkedUntil`. Capping the lookback (e.g., 1 day in the example) prevents a meter that is offline for weeks from re-querying the entire outage every cycle. Set `lookback` at least as long as your source's maximum delivery delay (e.g., 7 days for a weekly logger).
+End each window at `from + windowLength` or the live edge, whichever comes first. The live edge is now, or now minus the delay of a source that publishes its data with a fixed delay (see [Sync status and overdue detection](#sync-status-and-overdue-detection)). Send a window that ends before the live edge with `status: "catching_up"`, and start the next window where it ended. If an interval starts after `from` and crosses the window's end, start the next window at its `startTime` instead so it is sent whole. Send the window that reaches the live edge with `status: "in_sync"`.
 
-If a mapping has no values for at least two cadences after `newestValueAt`, ecorize highlights the gap; if it sees no values at all across two cadences from `requestedFrom`, ecorize shows "No values from the source system".
+If `from` is after the live edge, like a `requestedFrom` that hasn't come yet, skip the mapping until it isn't.
+
+When `checkedUntil` is at least two cadences past `newestValueAt`, ecorize highlights the gap; when it is at least two cadences past `requestedFrom` with no values, ecorize shows "No values from the source system".
 
 ### Replacing windows: clearWindow and onConflict
 
@@ -468,14 +466,6 @@ With `clearWindow`, ecorize deletes existing values in the window before inserti
 - `overwrite`: replaces colliding existing values with the new ones.
 
 With `clearWindow` and aligned interval boundaries, collisions do not occur and `onConflict` can be omitted. Use `keep` or `overwrite` without `clearWindow` only when a source delivers incremental deltas rather than full windows.
-
-### Sources without history
-
-For live-only sources (Modbus, M-Bus, PLC registers, MQTT) that cannot be queried retroactively:
-
-- **Poll mapped channels and push windows as you go.** Push a window spanning from the oldest unsent value to the current read time. Use `clearWindow` so retries remain idempotent. Only channels present in the heartbeat (or the last successful heartbeat while ecorize is unreachable) need polling.
-- **Buffer unsent values with their `revision`.** While ecorize is unreachable, buffer readings along with each mapping's `revision` and flush oldest-first once connectivity returns. If ecorize responds with `"ignored": true`, discard buffered readings for that stale revision. Remove buffered readings only after a `200` response.
-- **Prefer cumulative registers over instantaneous values.** Reading cumulative energy registers means a missed poll only reduces resolution, whereas a missed instantaneous power reading is lost permanently.
 
 ### Revisions and ignored responses
 
@@ -660,8 +650,6 @@ Requires [pnpm](https://pnpm.io):
 ```sh
 pnpm install
 node --run typecheck
-node --run lint
-node --run format:check
 node --run test
 ```
 
@@ -669,4 +657,4 @@ node --run test
 
 Issues and pull requests are welcome. This repository is published from ecorize's main repository; accepted PRs are applied upstream and synced here with co-author attribution.
 
-Licensed under the [Apache License 2.0](LICENSE) (see [`NOTICE`](NOTICE)). You may use this code in proprietary or internal connectors.
+Licensed under the [Apache License 2.0](LICENSE). You may use this code in proprietary or internal connectors.

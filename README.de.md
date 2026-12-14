@@ -61,7 +61,7 @@ sequenceDiagram
 
 Grundregeln:
 
-- **Standardmäßig zustandslos.** ecorize speichert den Synchronisationsstand (`checkedUntil`, `newestValueAt`, `revision`) und liefert ihn mit jedem Heartbeat zurück. Nur Quellen ohne historische Abfragen brauchen eine lokale Pufferung; siehe [Quellen ohne Historie](#quellen-ohne-historie).
+- **Standardmäßig zustandslos.** ecorize speichert den Synchronisationsstand (`checkedUntil`, `newestValueAt`, `revision`) und liefert ihn mit jedem Heartbeat zurück.
 - **Zeitstempel müssen UTC mit abschließendem `Z` sein** (z. B. `2026-06-09T12:00:00Z` oder `2026-06-09T12:00:00.000Z`). Offsets – einschließlich `+00:00` – werden überall abgelehnt, außer in `datetime`-Attributen des Inventars. Achten Sie auf Standardformate (Python `isoformat()`, .NET `DateTimeOffset` `"O"`, PowerShell `Get-Date -Format o`) und auf Sommer-/Winterzeitumstellungen beim Umrechnen lokaler Zeitstempel.
 - **Keine überlappenden Durchläufe, pünktliche Heartbeats.** Überspringen Sie einen Takt, solange der vorherige Durchlauf noch läuft, damit keine doppelten Zeitfenster parallel gesendet werden. Begrenzen Sie beim Nachladen längerer Zeiträume die Anzahl der Zeitfenster pro Durchlauf, damit der nächste Heartbeat pünktlich gesendet wird.
 - **Abwärtskompatibilität.** Protokoll v1 nimmt nur kompatible Erweiterungen vor (neue Antwortfelder, neue optionale Anfragefelder). Ignorieren Sie unbekannte Felder in Antworten.
@@ -137,7 +137,7 @@ Antwort:
 }
 ```
 
-Jeder Eintrag in `mappings` ist ein Kanal, der in eine Datenquelle in ecorize importiert wurde. `deviceId` und `channelId` stammen aus Ihrem Inventar; `requestedFrom`, `checkedUntil` und `newestValueAt` steuern die [Zeitfensterberechnung](#zeitfenster-und-verspätete-werte).
+Jeder Eintrag in `mappings` ist ein Kanal, der in eine Datenquelle in ecorize importiert wurde. `deviceId` und `channelId` stammen aus Ihrem Inventar; `requestedFrom`, `checkedUntil` und `newestValueAt` bestimmen, [welche Zeitfenster Sie senden](#zeitfenster-wählen).
 
 Unter **Einstellungen → Connectoren** zeigt ecorize den gemeldeten Heartbeat- und Inventarstatus an:
 
@@ -420,7 +420,7 @@ Senden Sie die Werte jeder vom Heartbeat gelieferten Zuordnung über [`POST /con
 - **`status`**: `in_sync`, wenn das Zeitfenster die Gegenwart erreicht, sonst `catching_up`.
 - **`clearWindow`**: Ersetzt gespeicherte Werte im Zeitfenster; alle gesendeten Werte müssen dann innerhalb von `[window.from, window.to]` liegen.
 
-Das Protokoll begrenzt die Länge eines Zeitfensters nicht. Dimensionieren Sie Zeitfenster auf einige tausend Werte pro Anfrage (das Beispiel begrenzt auf 31 Tage bei 15-Minuten-Werten).
+Das Protokoll begrenzt die Länge eines Zeitfensters nicht. Dimensionieren Sie Zeitfenster auf einige tausend Werte pro Anfrage und länger als Ihr längstes Intervall, das ein Fenster vollständig enthalten muss (das Beispiel begrenzt auf 31 Tage bei 15-Minuten-Werten).
 
 Antwort:
 
@@ -432,7 +432,7 @@ Antwort:
 
 `ingested` zählt gespeicherte Werte, `skipped` bei `onConflict: "keep"` übersprungene Werte und `removed` durch `clearWindow` oder `onConflict: "overwrite"` entfernte Werte.
 
-### Zeitfenster und verspätete Werte
+### Zeitfenster wählen
 
 Starten Sie das erste Zeitfenster eines Durchlaufs bei:
 
@@ -440,19 +440,17 @@ Starten Sie das erste Zeitfenster eines Durchlaufs bei:
 from = max(requestedFrom, newestValueAt, checkedUntil − Ableseintervall − Rückblick)
 ```
 
-Lassen Sie `newestValueAt` und `checkedUntil` weg, solange sie `null` sind, sowie `Ableseintervall`, wenn die Quelle kein festes Intervall hat (es stellt sicher, dass ein kurz vor `checkedUntil` endendes Intervall vollständig gelesen wird). Das Fenster endet bei `to = min(from + Fensterlänge, jetzt)`. Liegt `from` in der Zukunft (zukünftiges `requestedFrom`), überspringen Sie die Zuordnung, bis `from <= jetzt`. Ist `to < jetzt`, senden Sie `status: "catching_up"` und starten das nächste Fenster bei `to` oder am Beginn eines Intervalls, das nach `from` beginnt und über `to` hinausreicht, damit es vollständig gesendet wird.
+Lassen Sie den Term für `newestValueAt` oder `checkedUntil` weg, wenn das jeweilige Feld `null` ist.
 
-| Fall                                             | Startpunkt `from`                                                          |
-| ------------------------------------------------ | -------------------------------------------------------------------------- |
-| Erster Abruf (`checkedUntil` ist `null`)         | `requestedFrom`                                                            |
-| Normalbetrieb                                    | `newestValueAt`                                                            |
-| Verspätete Daten (z. B. Mitternachtswert um 06h) | `newestValueAt`, prüft die Lücke weiter, bis der verspätete Wert eintrifft |
-| Lange Lücke (länger als `Rückblick`)             | `checkedUntil − Ableseintervall − Rückblick`                               |
-| Benutzer hat Zuordnung geändert                  | `requestedFrom` (Werte gelöscht, `checkedUntil`/`newestValueAt` `null`)    |
+- **`requestedFrom`**: der früheste Zeitpunkt, ab dem der Benutzer Werte möchte. Beim ersten Abruf oder nach einer Änderung der Zuordnung sind die beiden anderen `null`, und Sie starten hier.
+- **`newestValueAt`**: Zeitstempel des neuesten Werts in ecorize (bei Intervallen `endTime`). Wenn Sie hier statt bei `checkedUntil` starten, erfassen Sie auch Werte, die verspätet in Ihrer Quelle ankommen, etwa Werte, die ein Datenlogger einmal am Tag hochlädt.
+- **`checkedUntil − Ableseintervall − Rückblick`**: wie weit Sie höchstens nach verspäteten Werten zurückschauen, damit ein Kanal, der wochenlang keine Werte liefert, nicht in jedem Durchlauf ab Beginn der Lücke neu gelesen wird. Wählen Sie `Rückblick` so groß wie die längste Verzögerung Ihrer Quelle (das Beispiel nutzt 1 Tag). `Ableseintervall` schafft Raum für ein ganzes Intervall, sodass ein Intervall, das innerhalb des Rückblicks vor `checkedUntil` endet, vollständig ins Fenster passt; lassen Sie es weg, wenn Ihre Quelle kein festes Intervall hat.
 
-Der Start bei `newestValueAt` erfasst verspätet eintreffende Werte, auch wenn frühere Durchläufe `checkedUntil` bereits weiterbewegt haben. Die Begrenzung des Rückblicks (im Beispiel 1 Tag) verhindert, dass ein wochenlang ausgefallener Zähler in jedem Durchlauf die gesamte Lücke erneut abfragt. Wählen Sie den Rückblick mindestens so groß wie die maximale Verzögerung Ihres Quellsystems (z. B. 7 Tage bei einem wöchentlichen Datenlogger).
+Beenden Sie jedes Fenster bei `from + Fensterlänge` oder der Gegenwart, je nachdem, was früher ist. Die Gegenwart ist jetzt oder, bei einer Quelle, die ihre Daten mit fester Verzögerung bereitstellt, jetzt minus diese Verzögerung (siehe [Synchronisationsstatus und überfällige Werte](#synchronisationsstatus-und-überfällige-werte)). Ein Fenster, das vor der Gegenwart endet, senden Sie mit `status: "catching_up"`, und das nächste Fenster beginnt, wo es endete. Beginnt ein Intervall nach `from` und überschreitet das Fensterende, starten Sie das nächste Fenster stattdessen bei seinem `startTime`, damit es vollständig gesendet wird. Das Fenster, das die Gegenwart erreicht, senden Sie mit `status: "in_sync"`.
 
-Fehlen nach `newestValueAt` über mindestens zwei Kadenzen Werte, weist ecorize auf die Lücke hin; liefert die Quelle über zwei Kadenzen ab `requestedFrom` gar keine Werte, zeigt ecorize „Keine Werte aus dem Quellsystem“.
+Liegt `from` nach der Gegenwart, etwa bei einem zukünftigen `requestedFrom`, überspringen Sie die Zuordnung bis dahin.
+
+Liegt `checkedUntil` mindestens zwei Kadenzen nach `newestValueAt`, weist ecorize auf die Lücke hin; liegt es ohne Werte mindestens zwei Kadenzen nach `requestedFrom`, zeigt ecorize „Keine Werte aus dem Quellsystem“.
 
 ### Zeitfenster ersetzen: clearWindow und onConflict
 
@@ -468,14 +466,6 @@ Mit `clearWindow` löscht ecorize zuerst vorhandene Werte im Zeitfenster und spe
 - `overwrite`: ersetzt kollidierende vorhandene Werte durch die neuen.
 
 Mit `clearWindow` und gleichbleibenden Intervallgrenzen treten keine Kollisionen auf und `onConflict` kann entfallen. Verwenden Sie `keep` oder `overwrite` ohne `clearWindow` nur, wenn die Quelle ausschließlich inkrementelle Änderungen statt vollständiger Zeitfenster liefert.
-
-### Quellen ohne Historie
-
-Für Quellen ohne historischen Zugriff (Modbus, M-Bus, SPS-Register, MQTT):
-
-- **Zugeordnete Kanäle laufend abfragen und senden.** Senden Sie ein Zeitfenster vom ältesten noch nicht übertragenen Wert bis zum Abfragezeitpunkt. Mit `clearWindow` bleiben Wiederholungen idempotent. Es müssen nur die vom Heartbeat gelieferten Kanäle abgefragt werden (bei Nichterreichbarkeit von ecorize die des letzten erfolgreichen Heartbeats).
-- **Ungesendete Werte samt `revision` puffern.** Ist ecorize nicht erreichbar, puffern Sie gelesene Werte zusammen mit der jeweiligen `revision` der Zuordnung und senden sie bei Wiederverbindung älteste zuerst. Antwortet ecorize mit `"ignored": true`, verwerfen Sie gepufferte Werte für diese veraltete Revision. Entfernen Sie gepufferte Werte erst nach einer `200`-Antwort.
-- **Zählerstände Momentanwerten vorziehen.** Bei fortlaufenden Energieregistern verringert ein fehlgeschlagener Abruf nur die Auflösung, während ein verpasster Momentanwert der Leistung verloren ist.
 
 ### Revisionen und ignorierte Anfragen
 
@@ -660,8 +650,6 @@ Benötigt [pnpm](https://pnpm.io):
 ```sh
 pnpm install
 node --run typecheck
-node --run lint
-node --run format:check
 node --run test
 ```
 
@@ -669,4 +657,4 @@ node --run test
 
 Issues und Pull Requests sind willkommen. Dieses Repository wird aus dem Haupt-Repository von ecorize veröffentlicht; übernommene PRs werden dort eingepflegt und mit Co-Autorschaft hierher synchronisiert.
 
-Lizenziert unter der [Apache License 2.0](LICENSE) (siehe [`NOTICE`](NOTICE)). Der Code darf auch für interne oder nicht veröffentlichte Connectoren genutzt werden.
+Lizenziert unter der [Apache License 2.0](LICENSE). Der Code darf auch für interne oder nicht veröffentlichte Connectoren genutzt werden.
