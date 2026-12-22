@@ -32,8 +32,11 @@ export interface RegisterRow {
   name: string;
   unit: string | null;
   kind: "cumulative" | "per_period" | "average";
-  /** How the values came about: read from the meter, estimated, or calculated from other values. */
-  origin: "measured" | "estimated" | "calculated";
+  /**
+   * How the values came about: read from the meter, estimated, or calculated from other values. null where the meter
+   * system doesn't know.
+   */
+  origin: "measured" | "estimated" | "calculated" | null;
   obis_code: string | null;
 }
 
@@ -381,7 +384,8 @@ export const registers: RegisterRow[] = [
     name: "Gutteile je 15 Minuten",
     unit: "Stk",
     kind: "per_period",
-    origin: "measured",
+    // The terminal hands over its counts without telling whether the machines counted them or workers typed them in.
+    origin: null,
     obis_code: null,
   },
   averagePower(meterIds.portable),

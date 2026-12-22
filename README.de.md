@@ -361,7 +361,7 @@ Setzen Sie `temporalType` am Kanal, wenn das Quellsystem den Typ vorgibt. Lassen
 ### Kadenz und Datenherkunft
 
 - **`cadenceSeconds`**: Wie oft neue Werte im Quellsystem eintreffen, in Sekunden (für die Überfälligkeitsprüfung). Das kann vom Abstand der Werte abweichen – 15-Minuten-Werte, die einmal nachts übertragen werden, haben z. B. `cadenceSeconds: 86400`. Bei unregelmäßigem Eingang weglassen, damit ecorize die Kadenz automatisch erkennt.
-- **`dataOrigin`**: `measured` (Standard, wenn weggelassen), `estimated` oder `calculated`. Wird auf die Datenquelle übernommen und in Berechnungen weitergeführt. Werte mit anderer Datenherkunft gehören in einen eigenen Kanal.
+- **`dataOrigin`**: `measured`, `estimated` oder `calculated`, wenn das Quellsystem angibt, wie die Werte des Kanals entstanden sind. ecorize schlägt sie beim Import des Kanals als Datenherkunft der Datenquelle vor; lassen Sie sie weg, wenn das Quellsystem das nicht angibt, dann wählt der Benutzer sie beim Import, vorausgewählt ist `measured`. Die Datenherkunft gehört dann zur Datenquelle: Der Benutzer kann sie später ändern, und weder gesendete Werte noch spätere Inventare ändern sie. Werte mit anderer Datenherkunft gehören in einen eigenen Kanal.
 
 ### Probelauf-Validierung
 
@@ -481,7 +481,7 @@ Die Detailseite einer zugeordneten Datenquelle zeigt diese Felder an:
 
 <img src="docs/images/de/data-source.png" alt="Details einer Datenquelle mit Connector-Zuordnung in ecorize" width="600">
 
-1. **Datenherkunft**: `dataOrigin` des Kanals.
+1. **Datenherkunft**: beim Import gewählt, vorgeschlagen aus `dataOrigin` des Kanals, ohne sie `measured`.
 2. **Kadenz**: `cadenceSeconds` des Kanals.
 3. **Neue Daten abrufen ab**: `requestedFrom` der Zuordnung.
 4. **Abgerufen bis**: letztes `window.to` (als `checkedUntil` zurückgegeben).
@@ -621,7 +621,7 @@ Werk Nord (Standort)
 ├── Niederspannungshauptverteilung NSHV (Unterverteilung)
 │   └── Hauptzähler Einspeisung           1.8.0 Zählerstände, 1.29.0 Verbrauch, 1.4.0 Leistung, 13.7.0 Leistungsfaktor
 ├── Halle 1 (Gebäude)
-│   ├── BDE-Terminal Halle 1              GUT Gutteile/15 Min
+│   ├── BDE-Terminal Halle 1              GUT Gutteile/15 Min (ohne Datenherkunft)
 │   ├── Unterverteilung UV 1.2 (Unterverteilung)
 │   │   └── Halle 1 Fertigung             1.8.0, 1.29.0
 │   └── Druckluftzentrale (ohne Art)

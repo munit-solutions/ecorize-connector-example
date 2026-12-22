@@ -62,7 +62,7 @@ export interface Inventory {
     unit?: string;
     temporalType?: "point" | "interval";
     cadenceSeconds: number;
-    dataOrigin: "measured" | "estimated" | "calculated";
+    dataOrigin?: "measured" | "estimated" | "calculated";
     attributes: Record<string, AttributeValue>;
   }[];
 }
@@ -161,7 +161,7 @@ interface RegisterRow {
   name: string;
   unit: string | null;
   kind: "cumulative" | "per_period" | "average";
-  origin: "measured" | "estimated" | "calculated";
+  origin: "measured" | "estimated" | "calculated" | null;
   obis_code: string | null;
   reading_interval: number;
 }
@@ -227,8 +227,9 @@ export function readInventory(database: DatabaseSync): Inventory {
       // values at this pace, and tells the user when they're overdue.
       cadenceSeconds: register.reading_interval,
       // How the values came about. Most are read from the meters; the meter system estimates what the outdoor lighting
-      // uses, and calculates the energy of the heating gas from its volume.
-      dataOrigin: register.origin,
+      // uses, and calculates the energy of the heating gas from its volume. It doesn't know how the production terminal
+      // got its counts, so that channel leaves it out, and the user chooses when importing it.
+      ...(register.origin !== null && { dataOrigin: register.origin }),
       attributes: { obisCode: register.obis_code },
     })),
   };

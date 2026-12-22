@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS registers (
   -- cumulative: readings that only go up. per_period: what each period used or made. average: the average of each period.
   kind TEXT NOT NULL CHECK (kind IN ('cumulative', 'per_period', 'average')),
   -- measured: read from the meter. estimated: estimated by the meter system. calculated: worked out from other values.
-  origin TEXT NOT NULL CHECK (origin IN ('measured', 'estimated', 'calculated')),
+  -- NULL: the meter system doesn't know how the values came about.
+  origin TEXT CHECK (origin IN ('measured', 'estimated', 'calculated')),
   obis_code TEXT,
   PRIMARY KEY (meter_id, id)
 );
@@ -86,7 +87,7 @@ CREATE TABLE IF NOT EXISTS intervals (
 `;
 
 // Goes up when the simulated data changes, so a database of an older version isn't continued with different data.
-const DATA_VERSION = 3;
+const DATA_VERSION = 4;
 
 /**
  * Where the readings of cumulative registers start from their `initial` value. The history in the database starts

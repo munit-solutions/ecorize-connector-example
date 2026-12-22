@@ -361,7 +361,7 @@ Set `temporalType` on the channel when the source fixes it. Omit `temporalType` 
 ### Cadence and data origin
 
 - **`cadenceSeconds`**: How often new values arrive in the source system, in seconds (used for overdue detection). This can differ from sample spacing — for example, 15-minute values delivered once per night have `cadenceSeconds: 86400`. Omit when arrival is irregular so ecorize detects the cadence automatically.
-- **`dataOrigin`**: `measured` (default when omitted), `estimated`, or `calculated`. Applied to the data source and propagated through calculations. If values have a different origin, expose them as a separate channel.
+- **`dataOrigin`**: `measured`, `estimated`, or `calculated`, when the source tells how the channel's values came about. ecorize suggests it as the data source's data origin when the user imports the channel; omit it when the source doesn't tell, and the user chooses one on import, with `measured` preselected. The data origin then belongs to the data source: the user can change it later, and neither pushed values nor later inventories change it. If values have a different origin, expose them as a separate channel.
 
 ### Dry-run validation
 
@@ -481,7 +481,7 @@ A mapped data source's details page reflects these fields:
 
 <img src="docs/images/en/data-source.png" alt="Details of a connector-mapped data source in ecorize" width="600">
 
-1. **Data origin**: channel's `dataOrigin`.
+1. **Data origin**: chosen on import, suggested from the channel's `dataOrigin`, or `measured` without one.
 2. **Cadence**: channel's `cadenceSeconds`.
 3. **Fetch new data from**: mapping's `requestedFrom`.
 4. **Fetched until**: latest `window.to` (returned as `checkedUntil`).
@@ -621,7 +621,7 @@ Werk Nord (site)
 ├── Niederspannungshauptverteilung NSHV (distribution board)
 │   └── Hauptzähler Einspeisung           1.8.0 readings, 1.29.0 consumption, 1.4.0 power, 13.7.0 power factor
 ├── Halle 1 (building)
-│   ├── BDE-Terminal Halle 1              GUT good parts/15 min
+│   ├── BDE-Terminal Halle 1              GUT good parts/15 min (no data origin)
 │   ├── Unterverteilung UV 1.2 (distribution board)
 │   │   └── Halle 1 Fertigung             1.8.0, 1.29.0
 │   └── Druckluftzentrale (no kind)

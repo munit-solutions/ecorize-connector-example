@@ -116,7 +116,7 @@ describe("the inventory", () => {
     ).not.toHaveProperty("temporalType");
   });
 
-  it("has channels of every data origin", () => {
+  it("has channels of every data origin, and one that doesn't tell it", () => {
     const origin = (deviceId: string, id: string) =>
       inventory.channels.find(
         (channel) => channel.deviceId === deviceId && channel.id === id,
@@ -124,9 +124,12 @@ describe("the inventory", () => {
 
     expect(
       new Set(inventory.channels.map(({ dataOrigin }) => dataOrigin)),
-    ).toEqual(new Set(["measured", "estimated", "calculated"]));
+    ).toEqual(new Set(["measured", "estimated", "calculated", undefined]));
     expect(origin("VZ-AB-01", "SCHAETZWERT")).toBe("estimated");
     expect(origin("7ELS0004418093", "WAERMEMENGE")).toBe("calculated");
+    expect(
+      inventory.channels.find(({ id }) => id === "GUT"),
+    ).not.toHaveProperty("dataOrigin");
   });
 
   it("expects new values of a channel every reading interval of its meter", () => {
