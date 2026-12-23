@@ -14,7 +14,7 @@ import { syncMappings } from "./values.ts";
 // Every heartbeat interval, the connector runs a cycle:
 //
 // 1. It opens the meter database and sends a heartbeat that says whether that worked (heartbeat.ts).
-// 2. When it just started, or the heartbeat asks for it, it reads the inventory and pushes it (inventory.ts).
+// 2. When the heartbeat asks for it, it reads the inventory and pushes it (inventory.ts).
 // 3. For every mapping the heartbeat hands out, it sends the new values (values.ts).
 //
 // What fails is reported to ecorize, so the user sees it (errors.ts), and the loop keeps running. When ecorize can't be
@@ -50,14 +50,12 @@ export async function runConnector(options: ConnectorOptions) {
     heartbeatIntervalSeconds,
   });
 
-  // The inventory is pushed once the connector starts, and then whenever ecorize asks for it.
-  const state = { inventoryPushed: false };
   let failures = 0;
   while (!signal.aborted) {
     const nextHeartbeat = Date.now() + heartbeatIntervalSeconds * 1000;
     let retryAfterSeconds = 0;
     try {
-      await runCycle(ecorize, options, state, nextHeartbeat);
+      await runCycle(ecorize, options, nextHeartbeat);
       failures = 0;
     } catch (error) {
       if (ecorize.signal.aborted) break;
@@ -105,7 +103,6 @@ function hint(error: unknown) {
 async function runCycle(
   ecorize: Ecorize,
   { databasePath, heartbeatIntervalSeconds, log }: ConnectorOptions,
-  state: { inventoryPushed: boolean },
   nextHeartbeat: number,
 ) {
   const { database, source } = openMeterDatabase(databasePath);
@@ -123,13 +120,11 @@ async function runCycle(
     if (source.status !== "ok")
       log.warn("Meter database can't be read", { message: source.message });
 
-    // Once the connector started, as the meter database may have changed while it was stopped, and whenever ecorize asks.
-    // Unasked, only once the meter database can be read: the heartbeat already told ecorize why it can't.
-    if (heartbeat.refreshInventory || (!state.inventoryPushed && database))
+    // Only when ecorize asks, like for a connector that was just created or when a user refreshes the inventory. When
+    // ecorize didn't answer, it asks again on the next heartbeat.
+    if (heartbeat.refreshInventory)
       try {
-        // Pushed or reported: either way, ecorize knows. Only when ecorize didn't answer, it's pushed again next cycle.
         await refreshInventory(ecorize, database, source, log);
-        state.inventoryPushed = true;
       } catch (error) {
         if (ecorize.signal.aborted) throw error;
         // The values of the mappings don't depend on the inventory, so they're still sent.

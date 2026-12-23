@@ -39,7 +39,7 @@ sequenceDiagram
         C->>S: Erreichbarkeit prüfen
         C->>E: POST /connector/heartbeat<br/>software, heartbeatIntervalSeconds, source
         E-->>C: mappings, refreshInventory
-        opt Start oder refreshInventory ist true
+        opt refreshInventory ist true
             C->>S: Gruppen, Geräte, Kanäle lesen
             C->>E: PUT /connector/inventory
         end
@@ -51,13 +51,13 @@ sequenceDiagram
     Note over C,E: Fehler melden über POST /connector/inventory/errors<br/>oder POST /connector/mappings/{id}/errors
 ```
 
-| Endpunkt                                                                                                                     | Zweck                                                                     |
-| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat)                       | Status melden und aktive Zuordnungen abrufen; in jedem Durchlauf          |
-| [`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory)                         | Vollständiges Inventar beim Start und bei `refreshInventory: true` senden |
-| [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors)         | Lese- oder Ablehnungsfehler statt des Inventars melden                    |
-| [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values) | Ein Zeitfenster mit Werten für eine Zuordnung senden                      |
-| [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) | Lese- oder Ablehnungsfehler statt der Werte einer Zuordnung melden        |
+| Endpunkt                                                                                                                     | Zweck                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat)                       | Status melden und aktive Zuordnungen abrufen; in jedem Durchlauf   |
+| [`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory)                         | Vollständiges Inventar bei `refreshInventory: true` senden         |
+| [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors)         | Lese- oder Ablehnungsfehler statt des Inventars melden             |
+| [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values) | Ein Zeitfenster mit Werten für eine Zuordnung senden               |
+| [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) | Lese- oder Ablehnungsfehler statt der Werte einer Zuordnung melden |
 
 Grundregeln:
 
@@ -109,7 +109,7 @@ Beginnen Sie jeden Durchlauf mit [`POST /connector/heartbeat`](https://api.ecori
 }
 ```
 
-- `software.name` identifiziert Ihre Connector-Software über Releases hinweg; `software.version` nennt die Version.
+- `software.name` identifiziert Ihre Connector-Software über Releases hinweg; `software.version` nennt die Version. Wählen Sie einen eigenen Namen: ecorize erkennt die Connectoren, die es selbst ausliefert, an ihren Namen.
 - `heartbeatIntervalSeconds` gibt den erwarteten Abstand zwischen Heartbeats an. Nach 20 verpassten Heartbeats in Folge markiert ecorize den Connector als offline.
 - `source` meldet, ob das Quellsystem erreichbar ist, optional mit `name` und `version`. Für nicht erreichbare Quellsysteme siehe [Fehler und HTTP-Statuscodes](#fehler-und-http-statuscodes).
 
@@ -325,7 +325,7 @@ Antwort:
 }
 ```
 
-Übertragen Sie das vollständige Inventar beim Start, immer wenn ein Heartbeat `refreshInventory: true` liefert, und optional bei Änderungen im Quellsystem. Schlägt das Lesen fehl, melden Sie den Fehler über [`POST /connector/inventory/errors`](#fehler-und-http-statuscodes); damit wird `refreshInventory` ebenfalls zurückgesetzt.
+Übertragen Sie das vollständige Inventar, wenn ein Heartbeat `refreshInventory: true` liefert: ecorize fragt danach, wann immer es eines braucht. Schlägt das Lesen fehl, melden Sie den Fehler über [`POST /connector/inventory/errors`](#fehler-und-http-statuscodes); damit wird `refreshInventory` ebenfalls zurückgesetzt.
 
 Entfernte Kanäle löschen bestehende Connector-Zuordnungen nicht: Der Heartbeat liefert sie weiterhin aus, und der Connector sollte `error_not_found` melden.
 
@@ -434,7 +434,7 @@ Antwort:
 
 ### Zeitfenster wählen
 
-Starten Sie das erste Zeitfenster eines Durchlaufs bei:
+Wo jedes Zeitfenster beginnt, entscheidet Ihr Connector, da nur er weiß, wann die Werte Ihrer Quelle ankommen. Als Vorgabe starten Sie das erste Zeitfenster eines Durchlaufs bei:
 
 ```
 from = max(requestedFrom, newestValueAt, checkedUntil − Ableseintervall − Rückblick)
@@ -454,7 +454,7 @@ Liegt `checkedUntil` mindestens zwei Kadenzen nach `newestValueAt`, weist ecoriz
 
 ### Zeitfenster ersetzen: clearWindow und onConflict
 
-Mit `clearWindow` löscht ecorize zuerst vorhandene Werte im Zeitfenster und speichert dann die gesendeten Werte. Anfragen sind idempotent (gefahrlos wiederholbar nach Timeouts) und übernehmen Korrekturen sowie Löschungen im Quellsystem automatisch. Alle gesendeten Werte müssen im Zeitfenster liegen, und die Anfrage muss alle Werte der Quelle für dieses Fenster enthalten:
+Mit `clearWindow` löscht ecorize zuerst vorhandene Werte im Zeitfenster und speichert dann die gesendeten Werte. Anfragen sind idempotent (gefahrlos wiederholbar nach Timeouts), und ein erneut gesendetes Zeitfenster übernimmt Korrekturen sowie Löschungen im Quellsystem. Änderungen vor den Zeitfenstern, die Sie senden, etwa vor dem Beginn [Ihres ersten Fensters](#zeitfenster-wählen), erreichen ecorize nicht. Alle gesendeten Werte müssen im Zeitfenster liegen, und die Anfrage muss alle Werte der Quelle für dieses Fenster enthalten:
 
 - **Intervalle**: `"clearWindow": true` entfernt gespeicherte Intervalle mit `startTime >= window.from` und `endTime <= window.to`.
 - **Punkte**: `"clearWindow": { "from": "inclusive", "to": "inclusive" }` entfernt Punkte in `[from, to]`. Verwenden Sie `"exclusive"` an Grenzen, die Ihre Quellabfrage ausschließt. Schließen Sie beim ersten Fenster beide Enden ein, damit ein Wert genau bei `requestedFrom` erfasst wird.
@@ -465,7 +465,7 @@ Mit `clearWindow` löscht ecorize zuerst vorhandene Werte im Zeitfenster und spe
 - `keep`: behält vorhandene Werte und überspringt kollidierende neue Werte.
 - `overwrite`: ersetzt kollidierende vorhandene Werte durch die neuen.
 
-Mit `clearWindow` und gleichbleibenden Intervallgrenzen treten keine Kollisionen auf und `onConflict` kann entfallen. Verwenden Sie `keep` oder `overwrite` ohne `clearWindow` nur, wenn die Quelle ausschließlich inkrementelle Änderungen statt vollständiger Zeitfenster liefert.
+Mit `clearWindow` und gleichbleibenden Intervallgrenzen treten keine Kollisionen auf und `onConflict` kann entfallen. `keep` oder `overwrite` ohne `clearWindow` passen zu einer Quelle, die inkrementelle Änderungen statt vollständiger Zeitfenster liefert.
 
 ### Revisionen und ignorierte Anfragen
 
@@ -539,17 +539,17 @@ Melden Sie Fehler, die Benutzer sehen oder beheben können, an ecorize. Nachrich
 
 ### Umgang mit HTTP-Antworten
 
-| Status                   | Verhalten                                                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400 `INVALID_REQUEST`    | Alle `issues` mit Pfad protokollieren. Bei Werten `error_rejected`, beim Inventar einen Inventarfehler melden. Nicht unverändert erneut senden. |
-| 401 `UNAUTHORIZED`       | API-Schlüssel fehlt oder ungültig. Protokollieren und bis zum nächsten Durchlauf warten.                                                        |
-| 403 `CONNECTOR_UNKNOWN`  | API-Schlüssel gehört zu keinem Connector (z. B. gelöschter Connector). Protokollieren und bis zum nächsten Durchlauf warten.                    |
-| 404 `MAPPING_UNKNOWN`    | Zuordnung wurde gelöscht. Verwerfen; der nächste Heartbeat enthält sie nicht mehr.                                                              |
-| 409 `CONFLICT`           | Werte kollidieren mit vorhandenen Daten. `error_rejected` melden.                                                                               |
-| 5xx (einzelne Zuordnung) | Protokollieren und die Zuordnung im nächsten Durchlauf erneut senden. Keinen Zuordnungsfehler melden.                                           |
-| 429 oder Netzwerkfehler  | Laufenden Durchlauf abbrechen und exponentiell warten (bis zu 5 Minuten), bei 429 `Retry-After` beachten.                                       |
+| Status                   | Verhalten                                                                                                                                                                                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `INVALID_REQUEST`    | Alle `issues` mit Pfad protokollieren. Bei Werten `error_rejected`, beim Inventar einen Inventarfehler melden. Nicht unverändert erneut senden.                                                                                                                                           |
+| 401 `UNAUTHORIZED`       | API-Schlüssel fehlt oder ungültig. Protokollieren und bis zum nächsten Durchlauf warten.                                                                                                                                                                                                  |
+| 403 `CONNECTOR_UNKNOWN`  | API-Schlüssel gehört zu keinem Connector (z. B. gelöschter Connector). Protokollieren und bis zum nächsten Durchlauf warten.                                                                                                                                                              |
+| 404 `MAPPING_UNKNOWN`    | Zuordnung wurde gelöscht. Verwerfen; der nächste Heartbeat enthält sie nicht mehr.                                                                                                                                                                                                        |
+| 409 `CONFLICT`           | Werte kollidieren mit gespeicherten Werten, und nichts wurde gespeichert. Lösen Sie es, wie es zu Ihrer Quelle passt, etwa indem Sie das Fenster erneut mit einem `clearWindow` senden, das die gespeicherten Werte einschließt, oder mit `onConflict`, oder melden Sie `error_rejected`. |
+| 5xx (einzelne Zuordnung) | Protokollieren und die Zuordnung im nächsten Durchlauf erneut senden. Keinen Zuordnungsfehler melden.                                                                                                                                                                                     |
+| 429 oder Netzwerkfehler  | Laufenden Durchlauf abbrechen und exponentiell warten (bis zu 5 Minuten), bei 429 `Retry-After` beachten.                                                                                                                                                                                 |
 
-Wird ein Zeitfenster abgelehnt (`400`/`409`), überspringen Sie es nicht durch spätere Fenster; stoppen Sie die Synchronisation dieser Zuordnung, damit keine Werte unbemerkt verloren gehen.
+Können Sie ein abgelehntes Zeitfenster nicht senden (`400`, oder ein `409`, das Sie nicht auflösen), überspringen Sie es nicht durch spätere Fenster; stoppen Sie die Synchronisation dieser Zuordnung, damit keine Werte unbemerkt verloren gehen. Der Beispiel-Connector meldet in beiden Fällen `error_rejected`.
 
 ## Beispiel-Connector
 
@@ -568,7 +568,7 @@ node --run check-inventory   # Optional: Inventar per Probelauf prüfen
 node --run start             # Terminal 2: startet den Connector
 ```
 
-Der Simulator erzeugt zunächst die Historie ab dem 1. Januar des Vorjahres und schreibt anschließend neue Werte in Echtzeit. Beim Start sendet der Connector einen Heartbeat und überträgt das Inventar:
+Der Simulator erzeugt zunächst die Historie ab dem 1. Januar des Vorjahres und schreibt anschließend neue Werte in Echtzeit. Der Connector sendet einen Heartbeat und überträgt das Inventar, da ecorize einen neuen Connector danach fragt:
 
 ```
 2026-06-09T12:00:30.112Z info Connector starting ecorize=https://api.ecorize.com database=./meters.db heartbeatIntervalSeconds=60

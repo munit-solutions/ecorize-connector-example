@@ -6,9 +6,7 @@ import type { Log } from "./log.ts";
 import { queryRows } from "./meter-database.ts";
 
 // Step 2 of the protocol: the inventory, `PUT /connector/inventory`. It tells ecorize everything the source system
-// offers, so a user can pick the channels to import. Push it when the connector starts and when the heartbeat asks for
-// it with `refreshInventory`. A connector whose source system changes, like when a meter is added, can also push it
-// when it changed.
+// offers, so a user can pick the channels to import. Push it when the heartbeat asks for it with `refreshInventory`.
 //
 // The inventory is flat lists that refer to each other by id:
 //

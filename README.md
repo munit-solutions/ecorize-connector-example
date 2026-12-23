@@ -39,7 +39,7 @@ sequenceDiagram
         C->>S: Check connectivity
         C->>E: POST /connector/heartbeat<br/>software, heartbeatIntervalSeconds, source
         E-->>C: mappings, refreshInventory
-        opt Startup or refreshInventory is true
+        opt refreshInventory is true
             C->>S: Read groups, devices, channels
             C->>E: PUT /connector/inventory
         end
@@ -54,7 +54,7 @@ sequenceDiagram
 | Endpoint                                                                                                                     | Purpose                                                               |
 | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | [`POST /connector/heartbeat`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_heartbeat)                       | Report connector health and fetch active mappings; sent on each cycle |
-| [`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory)                         | Push full inventory on startup and when `refreshInventory` is `true`  |
+| [`PUT /connector/inventory`](https://api.ecorize.com/api/v1/docs#/Connector/put_connector_inventory)                         | Push full inventory when `refreshInventory` is `true`                 |
 | [`POST /connector/inventory/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_inventory_errors)         | Report inventory read or rejection errors instead of pushing          |
 | [`POST /connector/mappings/{id}/values`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__values) | Push one time window of values for a mapping                          |
 | [`POST /connector/mappings/{id}/errors`](https://api.ecorize.com/api/v1/docs#/Connector/post_connector_mappings__id__errors) | Report mapping read or rejection errors instead of pushing values     |
@@ -109,7 +109,7 @@ Start every cycle with [`POST /connector/heartbeat`](https://api.ecorize.com/api
 }
 ```
 
-- `software.name` identifies your connector software across releases; `software.version` identifies the release.
+- `software.name` identifies your connector software across releases; `software.version` identifies the release. Choose a name of your own: ecorize recognizes the connectors it ships by their names.
 - `heartbeatIntervalSeconds` is the expected interval between heartbeats. ecorize marks the connector offline after 20 consecutive missed heartbeats.
 - `source` reports whether the connector can reach its source system, with optional `name` and `version`. For unreachable sources, see [Errors and HTTP status codes](#errors-and-http-status-codes).
 
@@ -325,7 +325,7 @@ Response:
 }
 ```
 
-Push the complete inventory on startup, whenever a heartbeat returns `refreshInventory: true`, and optionally when your source notifies you of changes. If reading fails during a refresh, call [`POST /connector/inventory/errors`](#errors-and-http-status-codes) instead; this also clears `refreshInventory`.
+Push the complete inventory when a heartbeat returns `refreshInventory: true`: ecorize asks for it whenever it needs one. If reading fails, call [`POST /connector/inventory/errors`](#errors-and-http-status-codes) instead; this also clears `refreshInventory`.
 
 Removing a channel from the inventory does not delete existing connector mappings: the heartbeat continues returning them, and the connector should report `error_not_found`.
 
@@ -434,7 +434,7 @@ Response:
 
 ### Choosing windows
 
-Start the first window of a cycle at:
+Where each window starts is up to your connector, as only it knows when your source's values arrive. As a default, start the first window of a cycle at:
 
 ```
 from = max(requestedFrom, newestValueAt, checkedUntil − readingInterval − lookback)
@@ -454,7 +454,7 @@ When `checkedUntil` is at least two cadences past `newestValueAt`, ecorize highl
 
 ### Replacing windows: clearWindow and onConflict
 
-With `clearWindow`, ecorize deletes existing values in the window before inserting the pushed values. Requests are idempotent (safe to retry after timeouts) and automatically propagate source-side corrections and deletions. Every pushed value must lie inside the window, and the request must contain all source values for that window:
+With `clearWindow`, ecorize deletes existing values in the window before inserting the pushed values. Requests are idempotent (safe to retry after timeouts), and a window you send again carries over corrections and deletions in your source. Changes before the windows you send, like before the start of [your first window](#choosing-windows), don't reach ecorize. Every pushed value must lie inside the window, and the request must contain all source values for that window:
 
 - **Intervals**: `"clearWindow": true` removes stored intervals with `startTime >= window.from` and `endTime <= window.to`.
 - **Points**: `"clearWindow": { "from": "inclusive", "to": "inclusive" }` removes points in `[from, to]`. Use `"exclusive"` on any bound your source query excludes. Include both ends on the first window so a reading at `requestedFrom` is captured.
@@ -465,7 +465,7 @@ With `clearWindow`, ecorize deletes existing values in the window before inserti
 - `keep`: retains existing values and skips colliding new values.
 - `overwrite`: replaces colliding existing values with the new ones.
 
-With `clearWindow` and aligned interval boundaries, collisions do not occur and `onConflict` can be omitted. Use `keep` or `overwrite` without `clearWindow` only when a source delivers incremental deltas rather than full windows.
+With `clearWindow` and aligned interval boundaries, collisions do not occur and `onConflict` can be omitted. `keep` or `overwrite` without `clearWindow` suit a source that delivers incremental deltas rather than full windows.
 
 ### Revisions and ignored responses
 
@@ -539,17 +539,17 @@ Report errors that users can see or act on to ecorize. Messages are displayed ve
 
 ### Handling HTTP responses
 
-| Status                  | Action                                                                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 400 `INVALID_REQUEST`   | Log all `issues` with paths. Report `error_rejected` for values or an inventory error for inventory. Do not retry unchanged. |
-| 401 `UNAUTHORIZED`      | Missing or invalid API key. Log and wait for the next cycle.                                                                 |
-| 403 `CONNECTOR_UNKNOWN` | API key does not belong to a connector (e.g., deleted connector). Log and wait for the next cycle.                           |
-| 404 `MAPPING_UNKNOWN`   | Mapping was deleted. Drop it; the next heartbeat will omit it.                                                               |
-| 409 `CONFLICT`          | Values collide with existing data. Report `error_rejected`.                                                                  |
-| 5xx (single mapping)    | Log and retry that mapping on the next cycle. Do not report a mapping error.                                                 |
-| 429 or network failure  | Abort the current cycle and back off exponentially (up to 5 minutes), honoring `Retry-After` on 429.                         |
+| Status                  | Action                                                                                                                                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `INVALID_REQUEST`   | Log all `issues` with paths. Report `error_rejected` for values or an inventory error for inventory. Do not retry unchanged.                                                                                                  |
+| 401 `UNAUTHORIZED`      | Missing or invalid API key. Log and wait for the next cycle.                                                                                                                                                                  |
+| 403 `CONNECTOR_UNKNOWN` | API key does not belong to a connector (e.g., deleted connector). Log and wait for the next cycle.                                                                                                                            |
+| 404 `MAPPING_UNKNOWN`   | Mapping was deleted. Drop it; the next heartbeat will omit it.                                                                                                                                                                |
+| 409 `CONFLICT`          | Values collide with stored values and nothing was written. Resolve it as fits your source, like sending the window again with a `clearWindow` that covers the stored values or with `onConflict`, or report `error_rejected`. |
+| 5xx (single mapping)    | Log and retry that mapping on the next cycle. Do not report a mapping error.                                                                                                                                                  |
+| 429 or network failure  | Abort the current cycle and back off exponentially (up to 5 minutes), honoring `Retry-After` on 429.                                                                                                                          |
 
-When a window is rejected (`400`/`409`), do not skip ahead to later windows; stop syncing that mapping so no values are silently dropped.
+When you can't send a window that ecorize rejects (`400`, or a `409` you don't resolve), do not skip ahead to later windows; stop syncing that mapping so no values are silently dropped. The example connector reports `error_rejected` for both.
 
 ## Example connector
 
@@ -568,7 +568,7 @@ node --run check-inventory   # Optional: dry-run inventory validation
 node --run start             # Terminal 2: starts the connector
 ```
 
-The simulator backfills from January 1 of the previous year and then appends new values in real time. On startup, the connector sends a heartbeat and pushes the inventory:
+The simulator backfills from January 1 of the previous year and then appends new values in real time. The connector sends a heartbeat and, as ecorize asks a new connector for its inventory, pushes it:
 
 ```
 2026-06-09T12:00:30.112Z info Connector starting ecorize=https://api.ecorize.com database=./meters.db heartbeatIntervalSeconds=60

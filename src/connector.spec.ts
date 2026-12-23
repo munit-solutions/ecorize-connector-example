@@ -116,19 +116,19 @@ describe("the connector", () => {
     ]);
   });
 
-  it("pushes the inventory once it starts, and then only when ecorize asks for it", async () => {
+  it("pushes the inventory only when ecorize asks for it", async () => {
     const controller = new AbortController();
     let heartbeats = 0;
     const requests = fakeEcorize(({ path }) => {
       if (path !== "/api/v1/connector/heartbeat") {
-        if (heartbeats === 3) controller.abort();
+        if (heartbeats === 2) controller.abort();
         return undefined;
       }
       heartbeats += 1;
       return {
         body: {
           connectorId: "c",
-          refreshInventory: heartbeats === 3,
+          refreshInventory: heartbeats === 2,
           mappings: [],
         },
       };
@@ -138,24 +138,8 @@ describe("the connector", () => {
 
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST /api/v1/connector/heartbeat",
-      "PUT /api/v1/connector/inventory",
-      "POST /api/v1/connector/heartbeat",
       "POST /api/v1/connector/heartbeat",
       "PUT /api/v1/connector/inventory",
-    ]);
-  });
-
-  it("doesn't push the inventory unasked while the meter database can't be opened", async () => {
-    const controller = new AbortController();
-    const requests = fakeEcorize(() => {
-      controller.abort();
-      return undefined;
-    });
-
-    await run(controller, { databasePath: "/nowhere/meters.db" });
-
-    expect(requests.map(({ path }) => path)).toEqual([
-      "/api/v1/connector/heartbeat",
     ]);
   });
 
